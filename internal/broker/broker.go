@@ -89,8 +89,8 @@ func New(link *hostlink.Link) *Broker {
 
 // Run drains guest frames until the link closes. Call in a goroutine.
 func (b *Broker) Run() {
-	for frame := range b.link.Incoming {
-		b.handle(frame)
+	for f := range b.link.Incoming {
+		b.handle(f.From, f.Data)
 	}
 }
 
@@ -113,7 +113,9 @@ type guestMsg struct {
 	To string `json:"to"`
 }
 
-func (b *Broker) handle(frame []byte) {
+// handle applies one guest frame. from is the sender's relay connection
+// ID ("" from a relay that doesn't tag frames).
+func (b *Broker) handle(from string, frame []byte) {
 	if len(frame) < 2 || frame[0] != hostlink.FrameCtrl {
 		b.Dropped.Add(1)
 		return
@@ -183,7 +185,7 @@ func (b *Broker) handle(frame []byte) {
 		// Text may carry the host capability, marking the host's own tab
 		// (its screen share is the desktop a controller drives).
 		host := msg.Text != "" && b.isHost(msg.Text)
-		if !b.hello(msg.Token, msg.Author, host) {
+		if !b.hello(msg.Token, msg.Author, host, from) {
 			b.Dropped.Add(1)
 		} else if host && b.Desktop {
 			b.sendControl() // tell everyone which screen share is the desktop
@@ -191,7 +193,7 @@ func (b *Broker) handle(frame []byte) {
 	case "submit":
 		// Only the tab the host granted control can submit, by
 		// presenting the preimage of its hello commitment.
-		who, ok := b.controlSubmit(msg.Token)
+		who, ok := b.controlSubmit(msg.Token, from)
 		if !ok || b.OnControlSubmit == nil {
 			b.Dropped.Add(1)
 			return
@@ -201,7 +203,7 @@ func (b *Broker) handle(frame []byte) {
 		// Remote keyboard/mouse from the guest holding control. Same
 		// proof as submit: the tab's secret must open the granted
 		// commitment. 4 KiB caps one paste-sized burst.
-		who, ok := b.controlSubmit(msg.Token)
+		who, ok := b.controlSubmit(msg.Token, from)
 		if !ok || msg.Text == "" || len(msg.Text) > 4<<10 || b.OnControlKeys == nil {
 			b.Dropped.Add(1)
 			return
@@ -209,7 +211,7 @@ func (b *Broker) handle(frame []byte) {
 		b.OnControlKeys(who, msg.Text)
 	case "desk":
 		// Desktop mouse/keyboard event from the guest holding control.
-		who, ok := b.controlSubmit(msg.Token)
+		who, ok := b.controlSubmit(msg.Token, from)
 		if !ok || !b.Desktop || msg.Text == "" || len(msg.Text) > 512 || b.OnControlDesktop == nil {
 			b.Dropped.Add(1)
 			return
@@ -221,7 +223,7 @@ func (b *Broker) handle(frame []byte) {
 		// tab with the secret (never forwarded); receivers get only the
 		// public tab ID and the name registered with it, so no guest can
 		// speak as another. Media itself flows peer to peer (DTLS-SRTP).
-		from, ok := b.tabOf(msg.Token)
+		from, ok := b.tabOf(msg.Token, from)
 		if !ok || len(msg.Text) > 16<<10 || (msg.To != "*" && !validTabID(msg.To)) {
 			b.Dropped.Add(1)
 			return

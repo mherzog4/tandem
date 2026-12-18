@@ -36,6 +36,9 @@ type Presence struct {
 	Type  string `json:"type"`  // always "presence"
 	Event string `json:"event"` // "join" or "leave"
 	Name  string `json:"name"`
+	// Conn is the guest connection's relay-assigned ID. Only the host
+	// gets it, and only when it asked for tagged frames (?tag=1).
+	Conn string `json:"conn,omitempty"`
 }
 
 // HostGracePeriod is how long a session outlives a disconnected host so
@@ -57,6 +60,12 @@ type session struct {
 	// guests awaiting a decision, keyed by a random connection id.
 	approval bool
 	pending  map[string]*pendingGuest
+	// tagged is set when the connected host asked (?tag=1) for guest
+	// frames prefixed with the sending connection's ID: one length byte,
+	// the ID, then the payload verbatim. The host binds control tabs to
+	// it. connID holds each guest connection's random ID.
+	tagged bool
+	connID map[*websocket.Conn]string
 }
 
 // pendingGuest is a guest parked in the waiting room; admit carries the
@@ -183,6 +192,7 @@ func newSessionID() string {
 func (s *Server) serveHost(w http.ResponseWriter, r *http.Request) {
 	resumeID := r.URL.Query().Get("resume")
 	resumeToken := r.URL.Query().Get("token")
+	tagged := r.URL.Query().Get("tag") == "1"
 
 	var (
 		id   string
@@ -263,7 +273,7 @@ func (s *Server) serveHost(w http.ResponseWriter, r *http.Request) {
 		if id == "" {
 			id = newSessionID()
 		}
-		sess = &session{host: conn, guests: make(map[*websocket.Conn]string), pending: make(map[string]*pendingGuest), resumeToken: newSessionID()}
+		sess = &session{host: conn, guests: make(map[*websocket.Conn]string), pending: make(map[string]*pendingGuest), connID: make(map[*websocket.Conn]string), resumeToken: newSessionID()}
 		s.mu.Lock()
 		s.sessions[id] = sess
 		s.mu.Unlock()
@@ -302,10 +312,13 @@ func (s *Server) serveHost(w http.ResponseWriter, r *http.Request) {
 	// Tell the host its session ID, join link, and resume token.
 	sess.mu.Lock()
 	token := sess.resumeToken
+	sess.tagged = tagged
 	sess.mu.Unlock()
-	hello, _ := json.Marshal(map[string]string{
-		"type": "session", "id": id, "joinURL": s.BaseURL + "/s/" + id, "resumeToken": token,
-	})
+	hm := map[string]string{"type": "session", "id": id, "joinURL": s.BaseURL + "/s/" + id, "resumeToken": token}
+	if tagged {
+		hm["tagged"] = "1" // older hosts ignore it; older relays never send it
+	}
+	hello, _ := json.Marshal(hm)
 	ctx := r.Context()
 	if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
 		return
@@ -415,6 +428,8 @@ func (s *Server) serveGuest(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	sess.guests[conn] = name
+	cid := newSessionID()
+	sess.connID[conn] = cid
 	// Presence events only flow forward, so tell the newcomer who is
 	// already here (including itself) before announcing the join.
 	names := make([]string, 0, len(sess.guests))
@@ -424,14 +439,15 @@ func (s *Server) serveGuest(w http.ResponseWriter, r *http.Request, id string) {
 	if rmsg, err := json.Marshal(map[string]any{"type": "roster", "names": names}); err == nil {
 		_ = writeTimeout(conn, websocket.MessageText, rmsg)
 	}
-	s.broadcastPresenceLocked(sess, Presence{Type: "presence", Event: "join", Name: name})
+	s.broadcastPresenceLocked(sess, Presence{Type: "presence", Event: "join", Name: name, Conn: cid})
 	sess.mu.Unlock()
 	s.logf("relay: guest %q joined %s", name, id)
 
 	defer func() {
 		sess.mu.Lock()
 		delete(sess.guests, conn)
-		s.broadcastPresenceLocked(sess, Presence{Type: "presence", Event: "leave", Name: name})
+		delete(sess.connID, conn)
+		s.broadcastPresenceLocked(sess, Presence{Type: "presence", Event: "leave", Name: name, Conn: cid})
 		sess.mu.Unlock()
 		conn.Close(websocket.StatusNormalClosure, "")
 		s.logf("relay: guest %q left %s", name, id)
@@ -445,8 +461,11 @@ func (s *Server) serveGuest(w http.ResponseWriter, r *http.Request, id string) {
 			return
 		}
 		sess.mu.Lock()
-		host := sess.host
+		host, tag := sess.host, sess.tagged
 		sess.mu.Unlock()
+		if tag && typ == websocket.MessageBinary {
+			data = append(append([]byte{byte(len(cid))}, cid...), data...)
+		}
 		if host != nil {
 			_ = writeTimeout(host, typ, data)
 		}
@@ -498,12 +517,19 @@ func (s *Server) awaitAdmission(ctx context.Context, sess *session, conn *websoc
 }
 
 // broadcastPresenceLocked sends a presence event to the host and every
-// guest. Caller holds sess.mu.
+// guest. Only the host sees the connection ID, and only in tagged mode.
+// Caller holds sess.mu.
 func (s *Server) broadcastPresenceLocked(sess *session, p Presence) {
-	msg, _ := json.Marshal(p)
 	if sess.host != nil {
-		_ = writeTimeout(sess.host, websocket.MessageText, msg)
+		hp := p
+		if !sess.tagged {
+			hp.Conn = ""
+		}
+		hmsg, _ := json.Marshal(hp)
+		_ = writeTimeout(sess.host, websocket.MessageText, hmsg)
 	}
+	p.Conn = ""
+	msg, _ := json.Marshal(p)
 	for g := range sess.guests {
 		_ = writeTimeout(g, websocket.MessageText, msg)
 	}

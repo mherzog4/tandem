@@ -427,11 +427,11 @@ func run() int {
 			len(trigger.Scripts(trigDir, trigger.GuestLeft)) + len(trigger.Scripts(trigDir, trigger.SessionEnded)); n > 0 {
 			fmt.Fprintf(os.Stderr, "tandem: %d trigger script(s) active from %s\n", n, trigDir)
 		}
-		link.OnPresence = func(event, name string) {
+		link.OnPresence = func(event, name, conn string) {
 			ev := trigger.GuestJoined
 			if event == "leave" {
 				ev = trigger.GuestLeft
-				if b.DropGuest(name) && desk != nil {
+				if b.Leave(name, conn) && desk != nil {
 					desk.ReleaseAll() // a leaving controller hands control back
 				}
 				setTitle()

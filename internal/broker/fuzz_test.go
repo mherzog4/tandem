@@ -39,6 +39,6 @@ func FuzzHandle(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, frame []byte) {
 		// Must not panic on any input; drops are the expected outcome.
-		b.handle(frame)
+		b.handle("conn", frame)
 	})
 }

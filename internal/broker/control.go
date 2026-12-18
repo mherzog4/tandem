@@ -16,15 +16,21 @@ import (
 // relay forwards guest frames to the host only, so no guest ever sees
 // another's secret.
 //
-// A granted submit never touches the PTY here: the broker calls
-// OnControlSubmit and the host daemon performs the submit through its own
-// signing chokepoint. Control covers submitting the visible prompt only;
-// raw keys, interrupts, and agent permission prompts stay host-only.
+// Granted input never touches the PTY here: the broker calls the
+// OnControl* hooks and the host daemon writes through its own signing
+// chokepoint, after the prompt guard.
+//
+// Each tab is also bound to the relay connection that announced it (one
+// tab per connection, the page's only WebSocket): a guest can't crowd the
+// control list with hellos, use a secret from another connection, or
+// unregister someone else's tab by leaving under the same name. On a relay
+// that doesn't tag frames, conn is "" and tabs fall back to names.
 
-// maxControlTabs caps announced tabs so hello spam can't grow host memory.
+// maxControlTabs caps announced tabs so hello spam can't grow host memory
+// on an untagged relay; with tagging, MaxParticipants bounds it first.
 const maxControlTabs = 16
 
-type controlTab struct{ id, author string }
+type controlTab struct{ id, author, conn string }
 
 type control struct {
 	mu      sync.Mutex
@@ -82,15 +88,16 @@ func (b *Broker) TakeControl() {
 	b.sendControl()
 }
 
-// DropGuest forgets every tab announced under name (called on presence
-// leave). If one of them held control, control returns to the host and
-// DropGuest reports true.
-func (b *Broker) DropGuest(name string) bool {
+// Leave forgets the tab of the connection that left (presence leave), or
+// on an untagged relay (conn "") every tab announced under name. If one
+// of them held control, control returns to the host and Leave reports
+// true.
+func (b *Broker) Leave(name, conn string) bool {
 	b.ctl.mu.Lock()
 	kept := b.ctl.tabs[:0]
 	revoked := false
 	for _, t := range b.ctl.tabs {
-		if t.author == name {
+		if (conn != "" && t.conn == conn) || (conn == "" && t.author == name) {
 			revoked = revoked || t.id == b.ctl.holder
 			if t.id == b.ctl.hostTab {
 				b.ctl.hostTab = ""
@@ -133,7 +140,9 @@ func validTabID(id string) bool {
 
 // hello registers a tab's commitment. First wins: commitments are public
 // once granted, so a later hello for a known ID must not rename it.
-func (b *Broker) hello(id, author string, host bool) bool {
+// A connection announces one tab: a second hello with another ID from
+// the same connection is refused.
+func (b *Broker) hello(id, author string, host bool, conn string) bool {
 	if author == "" || len(author) > 64 || !validTabID(id) {
 		return false
 	}
@@ -141,23 +150,27 @@ func (b *Broker) hello(id, author string, host bool) bool {
 	defer b.ctl.mu.Unlock()
 	for _, t := range b.ctl.tabs {
 		if t.id == id {
-			return t.author == author
+			return t.author == author && t.conn == conn
+		}
+		if conn != "" && t.conn == conn {
+			return false
 		}
 	}
 	if len(b.ctl.tabs) >= maxControlTabs {
 		return false
 	}
-	b.ctl.tabs = append(b.ctl.tabs, controlTab{id, author})
+	b.ctl.tabs = append(b.ctl.tabs, controlTab{id, author, conn})
 	if host {
 		b.ctl.hostTab = id
 	}
 	return true
 }
 
-// tabOf returns the registered tab for a secret (its hello preimage).
-// Only the owning tab knows the secret, and guest frames reach the host
-// alone, so this authenticates the sender of a guest message.
-func (b *Broker) tabOf(secret string) (controlTab, bool) {
+// tabOf returns the registered tab for a secret (its hello preimage),
+// sent from the connection that announced it. Only the owning tab knows
+// the secret, and guest frames reach the host alone, so this
+// authenticates the sender of a guest message.
+func (b *Broker) tabOf(secret, from string) (controlTab, bool) {
 	if secret == "" || len(secret) > 128 {
 		return controlTab{}, false
 	}
@@ -166,7 +179,7 @@ func (b *Broker) tabOf(secret string) (controlTab, bool) {
 	b.ctl.mu.Lock()
 	defer b.ctl.mu.Unlock()
 	for _, t := range b.ctl.tabs {
-		if t.id == id {
+		if t.id == id && t.conn == from {
 			return t, true
 		}
 	}
@@ -174,16 +187,17 @@ func (b *Broker) tabOf(secret string) (controlTab, bool) {
 }
 
 // controlSubmit reports whether secret opens the current holder's
-// commitment, and returns the holder's name.
-func (b *Broker) controlSubmit(secret string) (string, bool) {
-	if secret == "" || len(secret) > 128 {
+// commitment and arrives on the holder's connection, and returns the
+// holder's name.
+func (b *Broker) controlSubmit(secret, from string) (string, bool) {
+	t, ok := b.tabOf(secret, from)
+	if !ok {
 		return "", false
 	}
-	sum := sha256.Sum256([]byte(secret))
 	b.ctl.mu.Lock()
 	defer b.ctl.mu.Unlock()
-	if b.ctl.holder == "" || hex.EncodeToString(sum[:]) != b.ctl.holder {
+	if b.ctl.holder == "" || t.id != b.ctl.holder {
 		return "", false
 	}
-	return b.holderNameLocked(), true
+	return t.author, true
 }
