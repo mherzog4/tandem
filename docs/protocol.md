@@ -54,15 +54,22 @@ anything else is dropped and counted (`Broker.Dropped`):
 | `highlight` | `author, x, y` | rebroadcast pointer ring (coordinates clamped to [0,1]) |
 | `react` | `author, emoji` | rebroadcast emoji reaction (≤8 runes, rendered as text) |
 | `ping` | `t` | echoed as `pong` by the hostlink read loop (latency probe) |
+| `hello` | `author, token` | announce this tab's control commitment: `token` = hex SHA-256 of a random tab secret (≤16 tabs kept) |
+| `submit` | `author, token` | request a submit; honored only if `token` is the preimage of the commitment the host granted control to |
+| `keys` | `author, token, text` | raw terminal input from the tab holding control (≤4 KiB); submit keys pass the guard first |
+| `desk` | `author, token, text` | one desktop input event as JSON (`move`/`down`/`up`/`wheel`/`key`, positions as 0–1 fractions, ≤512 B) from the tab holding control; only with `--desktop-control` |
+| `rtc` | `token, to, text` | call signaling (SDP/ICE, ≤16 KiB). `token` must open a registered commitment; it is rebroadcast as `rtc {from, author, to, signal}` with the registered tab ID and name, never the secret |
 
-There is no guest message that reaches the PTY. The PTY's stdin has
+There is no guest message that writes to the PTY. The PTY's stdin has
 exactly one writer: the host daemon's own terminal passthrough
 (`internal/ptywrap`), plus the host-signed injector used for mirror and
 `--no-mirror` fallback input. Guest-originated `FramePTY` frames are
 explicitly dropped by the broker.
 
 Host → guest control messages: `resize`, `shutter`, `pong`,
-`composer-op`, `composer-snapshot`, `cursor`, `submitted` (per-author
+`composer-op`, `composer-snapshot`, `cursor`, `control` (`id` = granted
+commitment or `""`, `author`), `halted` (`author, reason`), `rtc`,
+`submitted` (per-author
 stats after a flush), plus relay-originated plaintext presence events
 (`{type:"presence", event:"join"|"leave", name}`) on text frames.
 
@@ -83,8 +90,81 @@ strictly increasing sequence number before writing to the PTY (as a
 bracketed paste + carriage return). Forged, tampered, or replayed
 submissions are logged and dropped.
 
-Guests have no message type that reaches either submit path; the signing
-key never leaves the host process.
+The signing key never leaves the host process.
+
+## Host-granted control
+
+The host can pass control to one guest tab with `Ctrl-]` (live-mirror
+mode), cycling through announced tabs and back to the host. Display
+names are claimed, so control binds to a tab, not a name:
+
+1. On its first `control` message, each tab sends `hello` with the hex
+   SHA-256 of a 32-byte random secret that it never shows.
+2. The host grants a commitment and broadcasts `control {id, author}`.
+   Every guest learns the hash; none learns the secret.
+3. The tab with control sends `submit` (run the shared prompt) or `keys`
+   (raw terminal input: keystrokes and xterm mouse reports, ≤4 KiB) with
+   the secret. The relay forwards guest frames to the host only (Layer 1),
+   so no other guest ever sees it.
+4. The broker hashes the secret and compares it to the granted
+   commitment. On a match it calls the host daemon, which writes to the
+   PTY only through the host-signed injector. Guest clients still have no
+   path to the PTY of their own.
+
+Control is full control of the agent terminal: slash menus, permission
+prompts, Ctrl-C, and the shell. `Ctrl-]` again returns control to the
+host, a guest's `leave` presence event revokes it, and the host's own
+keyboard keeps working throughout.
+
+### Desktop control (`--desktop-control`)
+
+The host tab's `hello` carries the host capability in `text`; the broker
+then names that tab in every `control` message as `desktop`. The holder's
+client sends `desk` events only from that tab's screen-share tile. The
+host daemon validates each event (`desktop.Parse`: known type, positions
+in range, a key from a fixed table) and hands it to the OS helper
+(`osascript` JXA on macOS, `xdotool` on X11, or `TANDEM_DESKTOP_HELPER`).
+Each submit key-down (Enter, or Ctrl-J/M/O/X) passes the guard with the
+text typed since the last one. With `--strict-control`, mouse buttons and
+Ctrl/Alt/Meta shortcuts are halted, since the guard can't read their effect. A hand-off or a leave releases held buttons.
+
+### The prompt guard (`internal/guard`)
+
+Every guest-originated submit passes the guard before its submit key is
+written: `submit`, each Enter, Ctrl-J, Ctrl-O, Ctrl-X, Ctrl-Z, or Shift-Tab
+(which switches Claude Code's permission mode) in `keys` (an
+escape sequence never covers a control byte, see `guard.EscLen`).
+Escape sequences are deny-by-default: only arrows and Home/End (with a
+modifier), editing and function keys with exact `CSI n ~` codes, F1-F4,
+focus and mouse reports, and Alt+B/F/D/Backspace pass unchecked; every other
+sequence (Shift-Tab, keypad Enter, modifyOtherKeys, kitty keys) is
+submit-class. A sequence split across bursts (up to 32 bytes, from
+the same guest) is carried and scanned whole, each
+Enter in `desk`, and, while an approval prompt is
+on screen, the keys that answer it (`1`-`3`, `y`, `a`; escape sequences
+and X10 mouse bytes are skipped). The text checked is the Composer text
+(live-mirror mode), the guest's typed line since its last Enter
+(`guard.LineBuf`), and the screen tail since the last answer if it looks
+like an approval prompt. Rules (local regexes) always run; an LLM layer
+runs when `ANTHROPIC_API_KEY` is set, with a 4 s limit, and halts on error
+(fail closed); only an exact `SAFE` answer passes, and `<input>` tags are
+stripped from guest text first. While the privacy shutter is on, the guard
+can't see the screen, so every guest submit is halted. On the desktop, a
+paste shortcut (Ctrl/Cmd+V) is halted: it pastes the host's clipboard,
+which the guard can't read. `--strict-control` halts every guest submit. A danger verdict drops the submit key and the
+rest of that burst, rings the host bell, sets the title, and broadcasts
+`halted {author, reason}`. The text stays in the input line for the host
+to judge. The host's own keys are never classified or blocked.
+
+## Stable rooms
+
+`/ws/host?room=<claim>` places the session at `room.ID(claim)` (the first
+16 bytes of SHA-256, base64url). The relay stores nothing: it re-derives
+the ID on each connect, so only the claim's holder can host the room. A
+second live host is refused with 409. An owner who returns during the
+grace period takes the session back. `GET /live/<id>` returns 200 while
+a session exists, so a guest page opened early can wait. The room key is
+saved beside the claim on the host and rides the `#` fragment as usual.
 
 ## Adversarial coverage
 

@@ -6,6 +6,43 @@ aims for [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **Pass control (`Ctrl-]`).** The host hands one guest tab full control of the
+  agent terminal (every key and xterm mouse report) plus a ▶ run button for
+  the shared prompt, then takes it back. Control binds to a per-tab secret
+  commitment, not the claimed name, and all input still goes through the
+  host's signing chokepoint.
+- **Desktop control (`--desktop-control`).** The guest holding control
+  drives the host's real mouse and keyboard through the host's screen
+  share: macOS through the built-in `osascript` (Accessibility
+  permission), Linux through `xdotool`, or any `TANDEM_DESKTOP_HELPER`.
+  Only the host's own tab (proved by the host link) is the desktop, and
+  each typed Enter passes the prompt guard.
+- **`--strict-control`.** Halts every guest submit for the host to confirm.
+- **Prompt guard.** Every guest submit (▶ run, Enter under control, and
+  approval-prompt answers) passes local danger rules, plus an optional LLM
+  classifier with `ANTHROPIC_API_KEY` (fails closed). Ctrl-J, Ctrl-O, and
+  Ctrl-X count as submit keys, and malformed escape sequences cannot hide
+  one. Quote- and backslash-split words are normalized. A dangerous one is halted: the key is
+  dropped and the host decides. The host also gets a `⚠ risky prompt` title
+  warning. The host's own Enter is never blocked.
+- **Calls: voice, webcam, screen share.** Peer-to-peer WebRTC (DTLS-SRTP)
+  with perfect negotiation, so cameras and screens come and go mid-call.
+  Screen shares go up to 5K and keep resolution under congestion. The host
+  broker forwards only sealed signaling, stamped with the sender's verified
+  tab, so nobody can speak or share as another participant. Relay operators
+  can add TURN servers with `TANDEM_ICE_SERVERS`.
+- **Stable room links.** `tandem room NAME` prints a permanent link for Slack
+  or a calendar invite; `tandem --room NAME <agent>` hosts it. The relay
+  derives the room ID from a claim secret that only the host holds. Guests
+  who open the link early wait and join when the host starts.
+- **Triggers.** Host-installed scripts at `~/.tandem/triggers/<pack>/<event>`
+  run on `session-started`, `guest-joined`, `guest-left`, and `session-ended`.
+  The join link (which carries the session key) is never passed to them.
+- **Host-side reactions.** Guest emoji reactions flash in the host's terminal
+  title; guest text is stripped of control characters first.
+- **pi** is detected as an AGENTS.md-compatible agent.
+
 ### Changed
 - **Native Enter submit in live mirror mode.** Guest text still mirrors into the
   engineer's prompt through signed keystrokes, but the engineer now runs the

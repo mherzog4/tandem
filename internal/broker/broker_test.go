@@ -2,6 +2,8 @@ package broker
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http/httptest"
 	"strings"
@@ -14,7 +16,7 @@ import (
 	"github.com/mherzog4/tandem/internal/relay"
 )
 
-func setup(t *testing.T) (guest *websocket.Conn, cipher *e2e.Cipher, b *Broker) {
+func setup(t *testing.T, configure ...func(*Broker)) (guest *websocket.Conn, cipher *e2e.Cipher, b *Broker) {
 	t.Helper()
 	srv := httptest.NewServer(relay.NewServer("http://relay.test"))
 	t.Cleanup(srv.Close)
@@ -28,6 +30,9 @@ func setup(t *testing.T) (guest *websocket.Conn, cipher *e2e.Cipher, b *Broker) 
 	}
 	t.Cleanup(func() { link.Close() })
 	b = New(link)
+	for _, f := range configure {
+		f(b) // before Run and before any guest joins, as in main
+	}
 	go b.Run()
 
 	frag := link.JoinURL[strings.Index(link.JoinURL, "#")+1:]
@@ -284,5 +289,152 @@ func TestConfirmRequiresHostToken(t *testing.T) {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestControlHandoff: only the granted tab's secret submits; a guest
+// that knows the public hash (or claims the same name) cannot.
+func TestControlHandoff(t *testing.T) {
+	guest, cipher, b := setup(t)
+	readCtrl(t, guest, cipher, "composer-snapshot")
+	got := make(chan string, 4)
+	b.OnControlSubmit = func(who string) { got <- who }
+
+	secret := "tab-secret-1"
+	sum := sha256.Sum256([]byte(secret))
+	id := hex.EncodeToString(sum[:])
+	send(t, guest, cipher, `{"type":"hello","author":"m","token":"`+id+`"}`)
+	deadline := time.Now().Add(5 * time.Second)
+	for b.CycleControl() != "m" {
+		if time.Now().After(deadline) {
+			t.Fatal("hello never registered")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Skip the empty join-time and pre-hello control states.
+	for m := readCtrl(t, guest, cipher, "control"); m["id"] != id; m = readCtrl(t, guest, cipher, "control") {
+	}
+
+	send(t, guest, cipher, `{"type":"submit","author":"m","token":"`+id+`"}`) // hash, not secret
+	send(t, guest, cipher, `{"type":"submit","author":"m","token":"wrong"}`)
+	send(t, guest, cipher, `{"type":"submit","author":"m","token":"`+secret+`"}`)
+	select {
+	case who := <-got:
+		if who != "m" {
+			t.Fatalf("submit by %q", who)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("granted submit never fired")
+	}
+	select {
+	case who := <-got:
+		t.Fatalf("forged submit fired for %q", who)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	// Leaving revokes; a later submit with the real secret is dropped.
+	b.DropGuest("m")
+	if b.ControlHolder() != "" {
+		t.Fatal("control not revoked on leave")
+	}
+	send(t, guest, cipher, `{"type":"submit","author":"m","token":"`+secret+`"}`)
+	select {
+	case who := <-got:
+		t.Fatalf("revoked submit fired for %q", who)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// TestRTCSignalAuthenticatesSender: voice signals carry the sender's
+// registered tab and name, never its secret, and an unknown secret (or a
+// rename attempt via hello) is dropped.
+func TestRTCSignalAuthenticatesSender(t *testing.T) {
+	guest, cipher, b := setup(t)
+	readCtrl(t, guest, cipher, "composer-snapshot")
+	secret := "tab-secret-rtc"
+	sum := sha256.Sum256([]byte(secret))
+	id := hex.EncodeToString(sum[:])
+	send(t, guest, cipher, `{"type":"hello","author":"m","token":"`+id+`"}`)
+	send(t, guest, cipher, `{"type":"hello","author":"mallory","token":"`+id+`"}`) // rename: dropped
+	send(t, guest, cipher, `{"type":"rtc","author":"x","token":"not-registered","to":"*","text":"{}"}`)
+	send(t, guest, cipher, `{"type":"rtc","author":"spoofed","token":"`+secret+`","to":"*","text":"{\"join\":true}"}`)
+
+	m := readCtrl(t, guest, cipher, "rtc")
+	if m["from"] != id || m["author"] != "m" || m["to"] != "*" || m["signal"] != `{"join":true}` {
+		t.Fatalf("rtc broadcast = %v", m)
+	}
+	for k, v := range m {
+		if v == secret {
+			t.Fatalf("secret leaked in field %q", k)
+		}
+	}
+	if b.Dropped.Load() < 2 {
+		t.Fatalf("dropped = %d, want the rename and the unknown sender", b.Dropped.Load())
+	}
+}
+
+// TestControlKeysNeedGrant: raw keys reach the host hook only from the
+// tab holding control.
+func TestControlKeysNeedGrant(t *testing.T) {
+	guest, cipher, b := setup(t)
+	readCtrl(t, guest, cipher, "composer-snapshot")
+	got := make(chan string, 4)
+	b.OnControlKeys = func(who, data string) { got <- who + ":" + data }
+	secret := "tab-secret-keys"
+	sum := sha256.Sum256([]byte(secret))
+	id := hex.EncodeToString(sum[:])
+	send(t, guest, cipher, `{"type":"hello","author":"m","token":"`+id+`"}`)
+	send(t, guest, cipher, `{"type":"keys","author":"m","token":"`+secret+`","text":"ls"}`) // not granted yet
+	deadline := time.Now().Add(5 * time.Second)
+	for b.CycleControl() != "m" {
+		if time.Now().After(deadline) {
+			t.Fatal("hello never registered")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	send(t, guest, cipher, `{"type":"keys","author":"m","token":"`+secret+`","text":"\u001b[M !!"}`)
+	select {
+	case g := <-got:
+		if g != "m:\x1b[M !!" {
+			t.Fatalf("got %q (the ungranted keys must not arrive)", g)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("granted keys never arrived")
+	}
+}
+
+// TestDesktopControl: only a hello that carries the real host token marks
+// the desktop tab, and desk events need the control grant.
+func TestDesktopControl(t *testing.T) {
+	guest, cipher, b := setup(t, func(b *Broker) { b.Desktop = true })
+	readCtrl(t, guest, cipher, "composer-snapshot")
+	got := make(chan string, 4)
+	b.OnControlDesktop = func(who, ev string) { got <- who + ":" + ev }
+	tab := func(secret string) string { s := sha256.Sum256([]byte(secret)); return hex.EncodeToString(s[:]) }
+
+	// A guest claiming the host tab with a wrong token is not advertised.
+	send(t, guest, cipher, `{"type":"hello","author":"eve","token":"`+tab("eve")+`","text":"not-the-token"}`)
+	send(t, guest, cipher, `{"type":"hello","author":"host","token":"`+tab("host")+`","text":"`+b.HostToken+`"}`)
+	for {
+		if m := readCtrl(t, guest, cipher, "control"); m["desktop"] == tab("host") {
+			break
+		}
+	}
+	ev := `{\"t\":\"move\",\"x\":0.5,\"y\":0.5}`
+	send(t, guest, cipher, `{"type":"desk","author":"eve","token":"eve","text":"`+ev+`"}`) // not granted
+	for b.CycleControl() != "eve" {
+		time.Sleep(10 * time.Millisecond)
+	}
+	send(t, guest, cipher, `{"type":"desk","author":"eve","token":"eve","text":"`+ev+`"}`)
+	select {
+	case g := <-got:
+		if g != `eve:{"t":"move","x":0.5,"y":0.5}` {
+			t.Fatalf("got %q (the ungranted event must not arrive)", g)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("granted desk event never arrived")
+	}
+	if !b.DropGuest("eve") {
+		t.Fatal("DropGuest must report the revoked controller")
 	}
 }

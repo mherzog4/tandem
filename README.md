@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **A shared seat inside the engineer's coding-agent session.** Share a live
-terminal session (Claude Code, Codex, Gemini, Aider, Factory, or any command)
+terminal session (Claude Code, Codex, pi, Gemini, Aider, Factory, or any command)
 with a nontechnical stakeholder. They see everything and write straight into
 the prompt that goes to the agent. They cannot run anything. Only the engineer
 submits, approves tool calls, or reaches the shell.
@@ -123,11 +123,147 @@ write the prompt, but only your keyboard runs anything.
 | Key or flag | What it does |
 |-------------|--------------|
 | Enter | run the visible terminal line as usual |
+| `Ctrl-]` | pass control to the next guest, then back to you (the guest gets a **▶ run** button) |
 | `Ctrl-\` | privacy shutter (guest sees a paused card) |
 | `--no-mirror` | stop mirroring into the prompt; guests compose in a side panel and `Ctrl-]` sends it |
 | `--no-wait` | launch immediately instead of pausing to share the link |
 | `--relay wss://…` / `TANDEM_RELAY` | use a different relay |
 | `--no-share` | run locally with no session |
+
+Guest emoji reactions flash in your terminal title for three seconds.
+
+### Pass control
+
+Like Tuple's "pass control", `Ctrl-]` hands full control of the agent
+terminal to a guest. The title shows `🎮 <name> has control`. That guest's
+terminal view gets a purple outline and takes their keyboard and mouse:
+every key, click, and scroll goes to the agent, including slash menus,
+permission prompts, Ctrl-C, and the shell. They also get a **▶ run** button
+(Ctrl+Enter) for the shared prompt. Everything goes through the same signed
+injector as your own keys. Press `Ctrl-]` until the title drops the 🎮 to
+take control back. A guest who leaves loses it. Your own keyboard always
+keeps working. See [docs/protocol.md](docs/protocol.md#host-granted-control).
+
+Warning: Give control only to people you would give your keyboard to.
+Control reaches anything the agent's terminal can reach. The prompt guard
+below stops the dangerous cases that it recognizes, not all of them. To
+confirm every guest submit yourself, start with `--strict-control`.
+
+### Desktop control
+
+Start with `--desktop-control` to give the guest who has control your real
+mouse and keyboard, as in Tuple. Open your host link (the one with `&h=`)
+in a browser, join the call, and share your entire screen. When you pass
+control with `Ctrl-]`, the guest's view of your screen gets a purple
+outline: their clicks, drags, scrolls, and keys go to your machine. Click
+the tile's caption to view it full screen. Each Enter (or Ctrl-J, Ctrl-M,
+Ctrl-O, Ctrl-X) they type passes the prompt guard. With `--strict-control`,
+clicks and Ctrl/Alt/Cmd shortcuts are halted too, so the guest can only
+type, move, and scroll. Taking control back or a guest leaving releases any held
+mouse button.
+
+- macOS: give your terminal app Accessibility permission (System Settings >
+  Privacy & Security > Accessibility). Tandem drives input with the
+  built-in `osascript`; it installs nothing.
+- Linux (X11): install `xdotool`.
+- Anything else (for example Wayland): set `TANDEM_DESKTOP_HELPER` to a
+  program that reads one JSON event per line on stdin (see
+  `internal/desktop`).
+
+Warning: Desktop control reaches your whole machine, not only the agent.
+The guard sees the text a guest types, not what a click lands on. Use it
+only with people you trust, and keep your hand near `Ctrl-]`. It uses the
+main display and a US key layout.
+
+### Prompt guard
+
+Every submit from a guest passes a classifier first: the **▶ run** prompt,
+each Enter (and Ctrl-J, Ctrl-O, Ctrl-X, Ctrl-Z, Shift-Tab) under remote
+control, each Enter on
+a controlled desktop, and, while an agent permission prompt is on screen,
+the keys that answer it (`1`-`3`, `y`, `a`). If it looks dangerous
+(for example `rm -rf`, a force push, `DROP TABLE`, `curl … | sh`, reading
+`.env`, "wipe the production database", "disable auth"), Tandem halts it:
+the key is dropped, the text stays in the input line, your bell rings, and
+the title says `⛔ halted <name>: <reason>`. Read the line and press Enter
+yourself if you agree. Your own Enter is never blocked. When the guests'
+prompt starts to match a rule, the title also warns you with
+`⚠ risky prompt` before you press Enter.
+
+The local rules always run with no network. With `ANTHROPIC_API_KEY` set,
+an LLM classifier (`claude-haiku-5-5`, or `TANDEM_GUARD_MODEL`) also checks
+text that passes the rules. It has a 4-second limit. If the API fails, the
+submit is halted for you to decide (fail closed). While your privacy
+shutter is on, every guest submit is halted, because the guard can't see
+the screen. With `--strict-control`,
+every guest submit is halted, and you press Enter for each one. The guard sees only the redacted stream that
+guests see.
+
+### Call: voice, webcam, and screen share
+
+Click **📞 call** in the browser view to join the call, **📷** for your
+webcam, and **🖥 share screen** to share a screen or window at up to 5K.
+Click any video tile to view it full screen. Screen shares keep their
+resolution and drop frame rate under congestion, so code stays sharp. To
+take part as the host, open your host link (the one with `&h=`) in a
+browser; it uses one of the three seats. Audio and video go browser to
+browser over WebRTC, encrypted with DTLS-SRTP, and never pass through the
+relay. The relay carries only the sealed signaling. Participants in a call
+can see each other's network addresses, as in any peer-to-peer call. By default, connection setup uses a public STUN
+server only, so very strict networks may fail to connect. Set
+`TANDEM_ICE_SERVERS` on your relay to add a TURN server (see below).
+
+### Stable room links
+
+A normal session gets a new link every time. A room keeps one link, so you
+can put it in a Slack channel or a calendar invite:
+
+```sh
+tandem room standup            # print the link (creates the room once)
+tandem --room standup claude   # host the room
+tandem room standup rotate     # new secrets: every old link stops working
+```
+
+Guests who open the link early see a waiting message and join as soon as
+you start. The room's secrets live in `~/.tandem/rooms/standup.json`
+(mode 0600). The relay derives the room ID from a claim secret, so only
+your machine can host the room, and the key still rides the `#` fragment.
+Anyone who ever had the link can join every later session in that room,
+so use `--approve` or `--allow` with rooms, and rotate when someone should
+lose access.
+
+## Triggers
+
+Triggers run your own scripts on session events. Use them to automate the
+edges of a pairing session, for example to add a `Co-Authored-By` trailer when
+a stakeholder joins.
+
+Put an executable file at `~/.tandem/triggers/<pack>/<event>`. Set
+`TANDEM_TRIGGERS_DIR` to use a different root. Every pack that has a script for
+the event runs.
+
+| Event | When it runs | Extra env |
+|-------|--------------|-----------|
+| `session-started` | the agent launches | `TANDEM_AGENT` |
+| `guest-joined` | a guest joins | `TANDEM_AGENT`, `TANDEM_GUEST_NAME` |
+| `guest-left` | a guest leaves | `TANDEM_AGENT`, `TANDEM_GUEST_NAME` |
+| `session-ended` | the agent exits (tandem waits for it) | `TANDEM_AGENT` |
+
+Each script also gets `TANDEM_EVENT`. Scripts run in the session's working
+directory, their output is discarded, and each event has a 10-second limit.
+The join link is never passed, because its `#` fragment is the session key.
+`TANDEM_GUEST_NAME` is guest-supplied text: treat it as data and never `eval`
+it.
+
+```sh
+mkdir -p ~/.tandem/triggers/coauthor
+cat > ~/.tandem/triggers/coauthor/guest-joined <<'SH'
+#!/bin/sh
+printf '\nCo-Authored-By: %s\n' "$TANDEM_GUEST_NAME" >> .git/tandem-msg
+git config commit.template .git/tandem-msg
+SH
+chmod +x ~/.tandem/triggers/coauthor/guest-joined
+```
 
 The link's `#` fragment holds the encryption key and never reaches the relay,
 which forwards ciphertext only.
@@ -166,6 +302,7 @@ Public-endpoint limits, all optional env vars with sane defaults:
 | `TANDEM_MAX_SESSIONS` | 200 | concurrent sessions cap |
 | `TANDEM_CONN_PER_MIN` | 30 | new connections/minute per IP |
 | `TANDEM_CONN_BURST` | 10 | per-IP burst allowance |
+| `TANDEM_ICE_SERVERS` | public STUN | JSON array of WebRTC ICE servers for calls, for example `[{"urls":"turn:turn.example.com:3478","username":"u","credential":"p"}]`. Every guest can read these credentials, so use a TURN account limited to this relay. |
 
 The relay pings each connection every 30s and reaps dead peers, so a host whose
 network drops does not hold a session (a live but quiet session is kept). It

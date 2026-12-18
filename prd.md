@@ -33,13 +33,13 @@ EventStorming proved that when business experts and developers model a domain to
 
 1. Let a guest (stakeholder) see the host's live agent terminal with sub second latency.
 2. Let the guest compose into the pending prompt via keyboard or voice dictation.
-3. Guarantee, at the protocol level, that only the host can submit a prompt, answer agent permission requests, or reach the shell.
+3. Guarantee, at the protocol level, that only the host can answer agent permission requests or reach the shell, and that only the host, or a guest the host explicitly passed control to, can submit the prompt.
 4. Capture the domain language of the session (terms, events, rules, actors) into a structured artifact the agent reads as context on every turn.
 5. Make session setup under 30 seconds for the host and zero install for the guest.
 
 ### Non goals (v1)
 
-1. Guest execution of anything, even with host approval toggles. Deliberately out.
+1. Guest execution without host-granted control (see §8.2). Without control, a guest can only write into the prompt.
 2. Multi guest sessions beyond three participants.
 3. Replacing the video call. v1 assumes the pair is already on Zoom, Meet, or Tuple for voice; Tandem embeds lightweight WebRTC audio as a convenience, not a differentiator.
 4. IDE or GUI screen sharing. Tandem shares the agent terminal only.
@@ -125,6 +125,10 @@ EventStorming proved that when business experts and developers model a domain to
 **Why intercept at the PTY, not screen pixels.** Tuple ships video of a screen. Tandem ships terminal state, which is orders of magnitude cheaper, stays crisp at any guest window size, allows text selection and the "raise hand on text" feature, and makes the gated input model possible at all. Pixels cannot distinguish "typing into the prompt" from "typing into the shell." A PTY stream can.
 
 **Why a Composer buffer instead of gating raw guest keys.** An alternative design forwards guest keystrokes to stdin but filters Enter and control codes. That design is fragile: agent TUIs interpret many keys as commands (slash menus, arrow driven pickers), and a filter list will miss something eventually. Routing guests into a separate CRDT buffer that only the host can flush is a structural guarantee rather than a filter, and it gives attribution and undo for free.
+
+**Why host-granted control comes with a prompt guard.** Tuple's "pass control" is the core of pairing, so Tandem offers it: the host hands one guest tab full control of the agent terminal (keyboard and mouse) and takes it back with one key. A keyboard into an agent TUI also answers permission prompts and reaches the shell, so every guest submit passes a classifier first (local rules, plus an optional LLM), and a dangerous one is halted for the host to decide. The host's own keys are never blocked: the host stays the human gate. Control binds to a secret held by the browser tab, since display names are claimed, not verified.
+
+**Why calls are browser WebRTC, not a native app.** Voice, webcam, and screen share (up to 5K) run peer to peer between browsers, so guests still install nothing and media never reaches the relay. The host joins the call from their host link in a browser. Whole-desktop remote control (`--desktop-control`) needs no native app either: the host CLI drives input through tools already on the machine (`osascript` on macOS, `xdotool` on Linux), and the guest drives it through the host's screen share. It is off by default.
 
 **Why EventStorming grammar for the Board.** It is the one modeling notation with a track record of working for mixed technical and nontechnical groups, precisely because it avoids specialist notation. Four card types cover the useful surface; anything richer becomes a tool for the engineer only, which defeats the purpose.
 
