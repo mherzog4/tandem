@@ -589,8 +589,7 @@ func run() int {
 			// lone ESC is an Escape key press and goes out, but stays in
 			// the carry, so whatever follows is still scanned with it.
 			// ponytail: a partial like Alt-[ waits for the next key.
-			var carry, carryWho string
-			carrySent := 0
+			var carry escCarry
 			hold := time.NewTimer(time.Hour)
 			hold.Stop()
 			for {
@@ -602,26 +601,14 @@ func run() int {
 					}
 					kb = k
 				case <-hold.C:
-					if carry == "\x1b" && carrySent == 0 {
-						inject(carry)
-						carrySent = 1 // sent, but still open for scanning
+					if esc := carry.timeout(); esc != "" {
+						inject(esc)
 					}
-					// Any other partial stays open until the next key
-					// completes it, so it is always scanned whole.
 					continue
 				}
 				hold.Stop()
-				if kb.who != carryWho {
-					carry, carrySent = "", 0 // never glue one guest's keys onto another's
-				}
-				data, sent := carry+kb.data, carrySent // data[:sent] already went out
-				carry, carrySent = "", 0
-				// A partial longer than maxCarry is no key sequence: let it
-				// through to be scanned (and checked) as is, so the carry
-				// can't grow without bound.
-				if j := escPending(data); j >= 0 && len(data)-j <= maxCarry {
-					carry, carrySent, carryWho = data[j:], max(0, sent-j), kb.who
-					data, sent = data[:j], min(sent, j)
+				data, sent, held := carry.next(kb.who, kb.data)
+				if held {
 					hold.Reset(50 * time.Millisecond)
 				}
 				approval := guard.PromptTail(guard.Screen(link.TailSince(promptMark.Load(), 4096)), 12)
@@ -918,6 +905,52 @@ func harmlessSeq(seq string) bool {
 		}
 	}
 	return false
+}
+
+// escCarry holds an unfinished escape sequence between key bursts, so a
+// sequence split across bursts ("ESC [" then "Z") is scanned whole.
+// sent counts how much of buf already went to the agent.
+type escCarry struct {
+	buf  string
+	sent int
+	who  string
+}
+
+// next joins the carry with a new burst from who. It returns the bytes to
+// scan, how many of them already went out (data[:sent]), and whether a
+// new unfinished sequence is now held back.
+func (c *escCarry) next(who, burst string) (data string, sent int, held bool) {
+	if who != c.who {
+		// Never glue one guest's unsent keys onto another's. What already
+		// reached the agent stays: its parser still holds it, so the next
+		// bytes are scanned with it.
+		c.buf = c.buf[:c.sent]
+	}
+	data, sent = c.buf+burst, c.sent
+	c.buf, c.sent, c.who = "", 0, who
+	j := escPending(data)
+	if j < 0 {
+		return data, sent, false
+	}
+	if len(data)-j <= maxCarry {
+		c.buf, c.sent = data[j:], max(0, sent-j)
+	} else if sent > j {
+		// Overlong: no key sequence. Drop its unsent bytes, but keep what
+		// the agent already has open, so it is still scanned with later keys.
+		c.buf, c.sent = data[j:sent], sent-j
+	}
+	return data[:j], min(sent, j), true
+}
+
+// timeout runs 50 ms after a burst left a sequence open. A lone ESC is an
+// Escape key press: it goes out, but stays open for scanning. Any other
+// partial waits for the next key to complete it.
+func (c *escCarry) timeout() (send string) {
+	if c.buf == "\x1b" && c.sent == 0 {
+		c.sent = 1
+		return c.buf
+	}
+	return ""
 }
 
 // maxCarry bounds an unfinished escape sequence held between bursts.

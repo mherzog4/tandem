@@ -99,3 +99,40 @@ func TestEscPending(t *testing.T) {
 		}
 	}
 }
+
+// TestEscCarry: split sequences are scanned whole, a guest change keeps
+// only what already reached the agent, and an overlong partial is dropped.
+func TestEscCarry(t *testing.T) {
+	var c escCarry
+	if d, s, held := c.next("ben", "ab\x1b["); d != "ab" || s != 0 || !held {
+		t.Fatalf("hold: %q %d %v", d, s, held)
+	}
+	if d, s, _ := c.next("ben", "Z"); d != "\x1b[Z" || s != 0 {
+		t.Fatalf("join: %q %d", d, s)
+	}
+
+	// A lone ESC goes out on timeout and is still scanned with "[Z",
+	// even when another guest sends it.
+	c.next("ben", "\x1b")
+	if c.timeout() != "\x1b" || c.timeout() != "" {
+		t.Fatal("lone ESC must go out once")
+	}
+	if d, s, _ := c.next("cy", "[Z"); d != "\x1b[Z" || s != 1 {
+		t.Fatalf("sent prefix across guests: %q %d", d, s)
+	}
+
+	// An unsent partial from one guest is not glued onto another's keys.
+	c.next("ben", "\x1b[1;")
+	if d, s, _ := c.next("cy", "2Z"); d != "2Z" || s != 0 {
+		t.Fatalf("unsent partial crossed guests: %q %d", d, s)
+	}
+
+	// Overlong partial: unsent bytes dropped, the sent ESC kept open.
+	c = escCarry{}
+	c.next("ben", "\x1b")
+	c.timeout()
+	long := "[" + strings.Repeat("1;", 40)
+	if d, s, held := c.next("ben", long); d != "" || s != 0 || !held || c.buf != "\x1b" || c.sent != 1 {
+		t.Fatalf("overlong: %q %d %v carry %q/%d", d, s, held, c.buf, c.sent)
+	}
+}
