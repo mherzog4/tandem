@@ -6,6 +6,8 @@ aims for [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-18
+
 ### Added
 - **Pass control (`Ctrl-]`).** The host hands one guest tab full control of the
   agent terminal (every key and xterm mouse report) plus a ▶ run button for
@@ -48,6 +50,23 @@ aims for [Semantic Versioning](https://semver.org/).
   engineer's prompt through signed keystrokes, but the engineer now runs the
   visible line with normal Enter instead of `Ctrl-]`. `Ctrl-]` remains the
   `--no-mirror` fallback submit path.
+
+### Security
+- **Control tabs are bound to relay connections.** The host asks the relay
+  to tag each guest frame with its connection, so a guest gets one control
+  tab per connection, a tab's secret works only on its own connection, and
+  a guest who claims another's name can't drop their tab by leaving. Update
+  the relay to get this; an older relay keeps the name-based behavior.
+- **Prompt guard hardening.** Shift-Tab, Ctrl-Z, keypad Enter, and kitty or
+  modifyOtherKeys encodings count as submit keys; unknown escape sequences
+  are checked by default, and sequences split across messages are scanned
+  whole. The privacy shutter halts guest submits, desktop paste is halted,
+  and the LLM classifier can't be prompt-injected through `<input>` tags.
+
+### Fixed
+- **Desktop helper exit.** `--desktop-control` sessions no longer hang on exit
+  on macOS.
+- **CI lint** uses golangci-lint v2.16.0, which supports Go 1.27.
 
 ## [0.5.0] — 2026-07-12
 
@@ -159,7 +178,11 @@ First public release.
   config host connect (`tandem claude`); public-endpoint hardening (session
   cap, per-IP rate limit, dead-peer reaping); local `scripts/release.sh`.
 
-[Unreleased]: https://github.com/mherzog4/tandem/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/mherzog4/tandem/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/mherzog4/tandem/compare/v0.5.0...v0.6.0
+[0.5.0]: https://github.com/mherzog4/tandem/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/mherzog4/tandem/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/mherzog4/tandem/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/mherzog4/tandem/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/mherzog4/tandem/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/mherzog4/tandem/compare/v0.1.1...v0.1.2
