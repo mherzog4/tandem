@@ -581,19 +581,57 @@ func run() int {
 					line.Feed(s)
 				}
 			}
-			for kb := range keysCh {
+			// An escape sequence split across bursts ("ESC [" then "Z")
+			// must still be seen whole, so an unfinished one at the end of
+			// a burst waits for the next. After 50 ms a lone ESC is an
+			// Escape key press and goes out; escSent then glues it to a
+			// following "[" or "O" for scanning. ponytail: another partial
+			// sequence still open after 50 ms is dropped (an Alt-[ is lost).
+			var carry string
+			escSent := false
+			hold := time.NewTimer(time.Hour)
+			hold.Stop()
+			for {
+				var kb keyBurst
+				select {
+				case k, ok := <-keysCh:
+					if !ok {
+						return
+					}
+					kb = k
+					kb.data = carry + kb.data
+				case <-hold.C:
+					if carry == "\x1b" {
+						inject(carry)
+						escSent = true
+					}
+					carry = ""
+					continue
+				}
+				carry = ""
+				hold.Stop()
+				if j := escPending(kb.data); j >= 0 {
+					carry, kb.data = kb.data[j:], kb.data[:j]
+					hold.Reset(50 * time.Millisecond)
+				}
+				data, sent := kb.data, 0 // data[:sent] already went out
+				if escSent && data != "" && (data[0] == '[' || data[0] == 'O') {
+					data, sent = "\x1b"+data, 1
+				}
+				escSent = false
 				approval := guard.PromptTail(guard.Screen(link.TailSince(promptMark.Load(), 4096)), 12)
 				// With the shutter on, the screen is unknown: answer keys
 				// count as submits, and every submit is halted below.
 				hidden := shutterOn.Load()
-				data := kb.data
 				for data != "" {
 					i := submitKeyIndex(data, approval != "" || hidden)
 					if i < 0 {
-						inject(data)
+						inject(data[sent:])
 						break
 					}
-					inject(data[:i])
+					if i > sent {
+						inject(data[sent:i])
+					}
 					gate := line.String() + "\n" + approval
 					if mirrorOn {
 						gate = b.Doc.Text() + "\n" + gate
@@ -606,12 +644,9 @@ func run() int {
 						halt(kb.who, v)
 						break // drop the submit key and the rest of this burst
 					}
-					n := 1
-					if strings.HasPrefix(data[i:], shiftTab) {
-						n = len(shiftTab)
-					}
+					n := submitKeyLen(data[i:])
 					key := data[i : i+n]
-					injector.Submit(sign.SignRaw(key))
+					injector.Submit(sign.SignRaw(key[max(0, sent-i):]))
 					promptMark.Store(link.Mark())
 					approval = "" // answered; anything new arrives in a later burst
 					if key == "\r" || key == "\n" {
@@ -620,7 +655,7 @@ func run() int {
 							flushMirroredSubmit()
 						}
 					}
-					data = data[i+n:]
+					data, sent = data[i+n:], 0
 				}
 			}
 		}()
@@ -831,9 +866,55 @@ func titleSafe(s string) string {
 // Ctrl-Z (suspends the agent to the shell).
 const submitKeys = "\r\n\x0f\x18\x1a"
 
-// shiftTab (back-tab) switches Claude Code's permission mode, for example
-// to auto-accept edits, so it is a submit-class key too.
-const shiftTab = "\x1b[Z"
+// modeSeq reports a CSI key sequence that is submit-class: Shift-Tab
+// (back-tab, CSI Z with any parameters, or the kitty CSI ... u form),
+// which switches Claude Code's permission mode, for example to
+// auto-accept edits. X10 mouse reports (CSI M + 3 bytes) never count.
+func modeSeq(seq string) bool {
+	if len(seq) < 3 || seq[1] != '[' || seq[2] == 'M' {
+		return false
+	}
+	f := seq[len(seq)-1]
+	return f == 'Z' || f == 'u'
+}
+
+// submitKeyLen is the length of the submit key at the start of s.
+func submitKeyLen(s string) int {
+	if s[0] == 0x1b {
+		return guard.EscLen(s)
+	}
+	return 1
+}
+
+// escPending returns where an unfinished escape sequence starts at the
+// end of s, or -1 when s ends cleanly.
+func escPending(s string) int {
+	j := strings.LastIndexByte(s, 0x1b)
+	if j < 0 {
+		return -1
+	}
+	t := s[j:]
+	switch {
+	case len(t) == 1:
+		return j
+	case strings.HasPrefix(t, "\x1b[M"):
+		if len(t) < 6 {
+			return j // X10 mouse report still missing coordinate bytes
+		}
+		return -1
+	case guard.EscLen(t) < len(t):
+		return -1 // the sequence ended before the burst did
+	case t[1] == '[':
+		if f := t[len(t)-1]; len(t) == 2 || f < 0x40 || f > 0x7e {
+			return j // CSI without its final byte yet
+		}
+	case t[1] == 'O':
+		if len(t) == 2 {
+			return j
+		}
+	}
+	return -1
+}
 
 // submitKeyIndex returns the index of the first byte in data that could
 // submit something: any of submitKeys, and while an approval prompt is on
@@ -845,10 +926,11 @@ func submitKeyIndex(data string, approval bool) int {
 	for i := 0; i < len(data); i++ {
 		c := data[i]
 		if c == 0x1b {
-			if strings.HasPrefix(data[i:], shiftTab) {
+			n := guard.EscLen(data[i:])
+			if modeSeq(data[i : i+n]) {
 				return i
 			}
-			i += guard.EscLen(data[i:]) - 1
+			i += n - 1
 			continue
 		}
 		if strings.IndexByte(submitKeys, c) >= 0 || (approval && strings.IndexByte("123yYaA", c) >= 0) {

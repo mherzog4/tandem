@@ -58,10 +58,34 @@ func TestSubmitKeyIndex(t *testing.T) {
 		{"\x1b[M\r!!", false, 3}, // nor a fake X10 mouse report
 		{"ab\x1b[Z", false, 2},   // Shift-Tab switches the permission mode
 		{"\x1b[A\x1a", false, 3}, // Ctrl-Z after an arrow
+		{"a\x1b[1;2Z", false, 1}, // Shift-Tab with parameters
+		{"\x1b[9;2u", false, 0},  // kitty-protocol Shift-Tab
+		{"\x1b[M Zu", false, -1}, // X10 coordinates that look like Z/u
 	}
 	for _, c := range cases {
 		if got := submitKeyIndex(c.data, c.approval); got != c.want {
 			t.Errorf("submitKeyIndex(%q, %v) = %d, want %d", c.data, c.approval, got, c.want)
+		}
+	}
+}
+
+// TestEscPending: an unfinished escape sequence at the end of a burst is
+// held for the next one, so "ESC [" + "Z" can't slip past the scanner.
+func TestEscPending(t *testing.T) {
+	for in, want := range map[string]int{
+		"ls":         -1,
+		"ls\x1b":     2,
+		"ls\x1b[":    2,
+		"ls\x1b[1;2": 2,
+		"\x1bO":      0,
+		"\x1b[M ":    0, // X10 report missing bytes
+		"\x1b[M !!":  -1,
+		"\x1b[A":     -1,
+		"\x1b[Ax":    -1,
+		"\x1bOA":     -1,
+	} {
+		if got := escPending(in); got != want {
+			t.Errorf("escPending(%q) = %d, want %d", in, got, want)
 		}
 	}
 }

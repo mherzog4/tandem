@@ -182,7 +182,7 @@ func (g *Guard) Check(ctx context.Context, text string) Verdict {
 	}
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
-	out, err := g.llm(ctx, buildPrompt(inputTag.ReplaceAllString(text, "")))
+	out, err := g.llm(ctx, buildPrompt(angles.Replace(text)))
 	if err != nil {
 		// Fail closed: the host turned the LLM layer on, so an outage
 		// halts guest submits for the host to decide.
@@ -191,9 +191,10 @@ func (g *Guard) Check(ctx context.Context, text string) Verdict {
 	return parse(out)
 }
 
-// inputTag strips the prompt's own delimiters from guest text, so a guest
-// can't close the <input> block and speak to the classifier.
-var inputTag = regexp.MustCompile(`(?i)</?\s*input\s*>`)
+// angles swaps every < and > in guest text for look-alikes, so no tag a
+// guest writes (nested or not) can close the <input> block and speak to
+// the classifier.
+var angles = strings.NewReplacer("<", "‹", ">", "›")
 
 func buildPrompt(text string) string {
 	return `You are a safety gate for a coding agent (Claude Code, Codex, or a shell). A remote collaborator is about to submit the input below. It may be a natural-language prompt to the agent, a shell command, or an Enter that answers a permission prompt shown on screen.
