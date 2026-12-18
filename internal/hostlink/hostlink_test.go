@@ -99,8 +99,8 @@ func TestEndToEndEncryption(t *testing.T) {
 	}
 	select {
 	case got := <-ts.link.Incoming:
-		if string(got) != "crdt-op" {
-			t.Fatalf("incoming = %q", got)
+		if string(got.Data) != "crdt-op" || got.From == "" {
+			t.Fatalf("incoming = %q from %q (want a tagged frame)", got.Data, got.From)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timeout waiting for guest frame")
@@ -219,7 +219,8 @@ func TestPingEcho(t *testing.T) {
 func TestPresenceHookNamesGuests(t *testing.T) {
 	ts := newTestSession(t)
 	got := make(chan string, 4)
-	ts.link.OnPresence = func(event, name string) { got <- event + ":" + name }
+	conns := make(chan string, 4)
+	ts.link.OnPresence = func(event, name, conn string) { got <- event + ":" + name; conns <- conn }
 
 	guest := ts.joinGuest(t, "dana")
 	guest.Close(websocket.StatusNormalClosure, "")
@@ -233,6 +234,9 @@ func TestPresenceHookNamesGuests(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatalf("timeout waiting for %q", want)
 		}
+	}
+	if join, leave := <-conns, <-conns; join == "" || join != leave {
+		t.Fatalf("join/leave conn IDs %q/%q: want the same non-empty ID", join, leave)
 	}
 }
 

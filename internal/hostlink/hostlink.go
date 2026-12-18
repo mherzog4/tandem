@@ -50,7 +50,7 @@ type Link struct {
 	// Incoming carries decrypted guest->host frames (CRDT ops in M1).
 	// Frames that fail to open are dropped: they are relay noise or
 	// forgery, never trusted input.
-	Incoming chan []byte
+	Incoming chan Frame
 
 	outbound chan []byte // sealed frames awaiting send
 	plainOut chan []byte // plaintext relay instructions (allowlist)
@@ -70,9 +70,13 @@ type Link struct {
 	// guest joins or leaves. The host CLI uses it for title-bar presence.
 	OnGuestChange func(count int)
 
-	// OnPresence, if set, fires with "join" or "leave" and the guest's
+	// tagged reports that the relay prefixes guest frames with the
+	// sender's connection ID (relay hello "tagged":"1").
+	tagged bool
+	// OnPresence, if set, fires with "join" or "leave", the guest's
+	// relay connection ID ("" on a relay without tagging), and the guest's
 	// display name after the count updates. The host CLI runs triggers.
-	OnPresence func(event, name string)
+	OnPresence func(event, name, conn string)
 
 	mu          sync.Mutex
 	scrollback  []byte
@@ -122,7 +126,7 @@ func connect(ctx context.Context, relayURL string, key []byte, claim string) (*L
 		relayURL:  relayURL,
 		roomClaim: claim,
 		cipher:    cipher,
-		Incoming:  make(chan []byte, 64),
+		Incoming:  make(chan Frame, 64),
 		outbound:  make(chan []byte, outboundBuf),
 		plainOut:  make(chan []byte, 8),
 		done:      make(chan struct{}),
@@ -139,11 +143,13 @@ func connect(ctx context.Context, relayURL string, key []byte, claim string) (*L
 // dial connects (or reconnects) and processes the hello. resume=true
 // reclaims the existing session ID with the resume token.
 func (l *Link) dial(ctx context.Context, resume bool) (*websocket.Conn, error) {
-	url := l.relayURL + "/ws/host"
+	// tag=1 asks for guest frames tagged with their connection ID, so
+	// control binds to a connection; a relay that predates it ignores it.
+	url := l.relayURL + "/ws/host?tag=1"
 	if resume {
-		url += "?resume=" + l.sessionID + "&token=" + l.resumeToken
+		url += "&resume=" + l.sessionID + "&token=" + l.resumeToken
 	} else if l.roomClaim != "" {
-		url += "?room=" + l.roomClaim // base64url: no escaping needed
+		url += "&room=" + l.roomClaim // base64url: no escaping needed
 	}
 	conn, _, err := websocket.Dial(ctx, url, nil)
 	if err != nil {
@@ -159,6 +165,7 @@ func (l *Link) dial(ctx context.Context, resume bool) (*websocket.Conn, error) {
 		ID          string `json:"id"`
 		JoinURL     string `json:"joinURL"`
 		ResumeToken string `json:"resumeToken"`
+		Tagged      string `json:"tagged"`
 	}
 	if err := json.Unmarshal(data, &hello); err != nil || hello.Type != "session" {
 		conn.Close(websocket.StatusProtocolError, "bad hello")
@@ -167,6 +174,9 @@ func (l *Link) dial(ctx context.Context, resume bool) (*websocket.Conn, error) {
 	l.sessionID = hello.ID
 	l.resumeToken = hello.ResumeToken
 	l.joinURL = hello.JoinURL
+	l.mu.Lock()
+	l.tagged = hello.Tagged == "1"
+	l.mu.Unlock()
 	return conn, nil
 }
 
@@ -243,7 +253,7 @@ func (l *Link) readLoop(conn *websocket.Conn, done chan struct{}) {
 			return
 		}
 		if typ == websocket.MessageText {
-			var p struct{ Type, Event, Name, CID string }
+			var p struct{ Type, Event, Name, CID, Conn string }
 			_ = json.Unmarshal(data, &p)
 			if p.Type == "join-request" {
 				// A guest is in the waiting room; hand it to the host CLI.
@@ -281,9 +291,20 @@ func (l *Link) readLoop(conn *websocket.Conn, done chan struct{}) {
 				l.bumpGuests(-1)
 			}
 			if p.Type == "presence" && l.OnPresence != nil {
-				l.OnPresence(p.Event, p.Name)
+				l.OnPresence(p.Event, p.Name, p.Conn)
 			}
 			continue
+		}
+		from := ""
+		l.mu.Lock()
+		tagged := l.tagged
+		l.mu.Unlock()
+		if tagged {
+			if len(data) < 1 || len(data) < 1+int(data[0]) {
+				continue
+			}
+			n := int(data[0])
+			from, data = string(data[1:1+n]), data[1+n:]
 		}
 		plain, err := l.cipher.Open(data)
 		if err != nil {
@@ -302,10 +323,19 @@ func (l *Link) readLoop(conn *websocket.Conn, done chan struct{}) {
 			}
 		}
 		select {
-		case l.Incoming <- plain:
+		case l.Incoming <- Frame{From: from, Data: plain}:
 		default: // ponytail: drop on backpressure; revisit if M1 CRDT ops ever hit this
 		}
 	}
+}
+
+// Frame is one decrypted guest->host message. From is the sending
+// guest's relay connection ID, or "" when the relay doesn't tag frames.
+// The relay assigns it, so it is as trustworthy as the relay's routing:
+// enough to keep one guest from crowding out another, not an identity.
+type Frame struct {
+	From string
+	Data []byte
 }
 
 // Mark returns the current output position, for TailSince.

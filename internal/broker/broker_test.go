@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,18 +35,36 @@ func setup(t *testing.T, configure ...func(*Broker)) (guest *websocket.Conn, cip
 	for _, f := range configure {
 		f(b) // before Run and before any guest joins, as in main
 	}
+	link.OnPresence = func(event, name, conn string) {
+		if event == "join" {
+			testConns.Store(fmt.Sprintf("%p/%s", b, name), conn)
+		}
+	}
 	go b.Run()
 
 	frag := link.JoinURL[strings.Index(link.JoinURL, "#")+1:]
 	key, _ := e2e.DecodeKey(strings.TrimPrefix(frag, e2e.FragmentParam+"="))
 	cipher, _ = e2e.NewCipher(key)
 	id := link.JoinURL[strings.LastIndex(link.JoinURL, "/s/")+3 : strings.Index(link.JoinURL, "#")]
-	guest, _, err = websocket.Dial(ctx, wsBase+"/ws/join/"+id+"?name=m", nil)
+	joinURLs.Store(b, wsBase+"/ws/join/"+id+"?name=")
+	return join(t, b, "m"), cipher, b
+}
+
+// joinURLs holds each test broker's guest join URL (name appended).
+var joinURLs sync.Map
+
+// join connects another guest browser tab (its own relay connection).
+func join(t *testing.T, b *Broker, name string) *websocket.Conn {
+	t.Helper()
+	base, _ := joinURLs.Load(b)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	guest, _, err := websocket.Dial(ctx, base.(string)+name, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { guest.Close(websocket.StatusNormalClosure, "") })
-	return guest, cipher, b
+	return guest
 }
 
 func send(t *testing.T, guest *websocket.Conn, cipher *e2e.Cipher, msg string) {
@@ -333,7 +353,7 @@ func TestControlHandoff(t *testing.T) {
 	}
 
 	// Leaving revokes; a later submit with the real secret is dropped.
-	b.DropGuest("m")
+	b.Leave("m", connOf(t, b, "m"))
 	if b.ControlHolder() != "" {
 		t.Fatal("control not revoked on leave")
 	}
@@ -414,7 +434,8 @@ func TestDesktopControl(t *testing.T) {
 
 	// A guest claiming the host tab with a wrong token is not advertised.
 	send(t, guest, cipher, `{"type":"hello","author":"eve","token":"`+tab("eve")+`","text":"not-the-token"}`)
-	send(t, guest, cipher, `{"type":"hello","author":"host","token":"`+tab("host")+`","text":"`+b.HostToken+`"}`)
+	hostTab := join(t, b, "host") // the host's browser tab is its own connection
+	send(t, hostTab, cipher, `{"type":"hello","author":"host","token":"`+tab("host")+`","text":"`+b.HostToken+`"}`)
 	for {
 		if m := readCtrl(t, guest, cipher, "control"); m["desktop"] == tab("host") {
 			break
@@ -434,7 +455,79 @@ func TestDesktopControl(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("granted desk event never arrived")
 	}
-	if !b.DropGuest("eve") {
-		t.Fatal("DropGuest must report the revoked controller")
+	if !b.Leave("eve", connOf(t, b, "m")) {
+		t.Fatal("Leave must report the revoked controller")
 	}
+}
+
+// testConns records each test guest's relay connection ID by broker and
+// name, from the join presence event.
+var testConns sync.Map
+
+func connOf(t *testing.T, b *Broker, name string) string {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if c, ok := testConns.Load(fmt.Sprintf("%p/%s", b, name)); ok {
+			return c.(string)
+		}
+	}
+	t.Fatalf("no join presence for %q", name)
+	return ""
+}
+
+// TestTabsBoundToConnections: one tab per relay connection, a secret only
+// works on the connection that announced it, and a leave removes only the
+// leaving connection's tab, even when another guest claims the same name.
+func TestTabsBoundToConnections(t *testing.T) {
+	ana, cipher, b := setup(t)
+	readCtrl(t, ana, cipher, "composer-snapshot")
+	got := make(chan string, 4)
+	b.OnControlSubmit = func(who string) { got <- who }
+	tab := func(secret string) string { s := sha256.Sum256([]byte(secret)); return hex.EncodeToString(s[:]) }
+	waitTabs := func(n int) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			b.ctl.mu.Lock()
+			have := len(b.ctl.tabs)
+			b.ctl.mu.Unlock()
+			if have == n {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("have %d tabs, want %d", have, n)
+			}
+		}
+	}
+
+	// A second hello on the same connection can't add a tab: no crowding.
+	send(t, ana, cipher, `{"type":"hello","author":"m","token":"`+tab("a1")+`"}`)
+	send(t, ana, cipher, `{"type":"hello","author":"m","token":"`+tab("a2")+`"}`)
+	twin := join(t, b, "m") // another guest who claims the same name
+	send(t, twin, cipher, `{"type":"hello","author":"m","token":"`+tab("t1")+`"}`)
+	waitTabs(2)
+
+	// Grant ana's tab. Its secret sent from the twin's connection is
+	// refused; from ana's own connection it works.
+	for b.CycleControl() != "m" {
+		time.Sleep(10 * time.Millisecond)
+	}
+	send(t, twin, cipher, `{"type":"submit","author":"m","token":"a1"}`)
+	select {
+	case <-got:
+		t.Fatal("secret worked from another connection")
+	case <-time.After(300 * time.Millisecond):
+	}
+	send(t, ana, cipher, `{"type":"submit","author":"m","token":"a1"}`)
+	select {
+	case <-got:
+	case <-time.After(5 * time.Second):
+		t.Fatal("granted submit never arrived")
+	}
+
+	// The twin leaving under the same name keeps ana's tab and control.
+	// (Presence arrives in order, so the latest "m" join is the twin's.)
+	if b.Leave("m", connOf(t, b, "m")) || b.ControlHolder() != "m" {
+		t.Fatal("the twin's leave revoked ana's control")
+	}
+	waitTabs(1)
 }
