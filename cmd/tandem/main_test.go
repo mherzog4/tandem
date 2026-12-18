@@ -50,17 +50,21 @@ func TestSubmitKeyIndex(t *testing.T) {
 		{"x\x1bOAy", true, 4},
 		{"\x1b[M 1y", true, -1}, // X10 mouse: raw coordinate bytes must not count
 		{"\x1b[M 1y\r", false, 6},
-		{"ls\n", false, 2},       // Ctrl-J submits too
-		{"ls\x0f", false, 2},     // Ctrl-O (operate-and-get-next)
-		{"\x18\x05", false, 0},   // Ctrl-X Ctrl-E (edit-and-execute)
-		{"\x1b\r", false, 1},     // ESC must not swallow the Enter after it
-		{"\x1b[1;\rA", false, 4}, // nor a malformed CSI hide one
-		{"\x1b[M\r!!", false, 3}, // nor a fake X10 mouse report
-		{"ab\x1b[Z", false, 2},   // Shift-Tab switches the permission mode
-		{"\x1b[A\x1a", false, 3}, // Ctrl-Z after an arrow
-		{"a\x1b[1;2Z", false, 1}, // Shift-Tab with parameters
-		{"\x1b[9;2u", false, 0},  // kitty-protocol Shift-Tab
-		{"\x1b[M Zu", false, -1}, // X10 coordinates that look like Z/u
+		{"ls\n", false, 2},          // Ctrl-J submits too
+		{"ls\x0f", false, 2},        // Ctrl-O (operate-and-get-next)
+		{"\x18\x05", false, 0},      // Ctrl-X Ctrl-E (edit-and-execute)
+		{"\x1b\r", false, 1},        // ESC must not swallow the Enter after it
+		{"\x1b[1;\rA", false, 0},    // a malformed CSI is itself checked
+		{"\x1b[M\r!!", false, 0},    // a fake X10 report is itself checked
+		{"ab\x1b[Z", false, 2},      // Shift-Tab switches the permission mode
+		{"\x1b[A\x1a", false, 3},    // Ctrl-Z after an arrow
+		{"a\x1b[1;2Z", false, 1},    // Shift-Tab with parameters
+		{"\x1b[9;2u", false, 0},     // kitty-protocol Shift-Tab
+		{"\x1b[M Zu", false, -1},    // X10 coordinates that look like Z/u
+		{"\x1b[27;5;13~", false, 0}, // modifyOtherKeys Ctrl+Enter
+		{"x\x1bOM", false, 1},       // keypad Enter (SS3 M)
+		{"\x1b[13;2u", false, 0},    // kitty Shift+Enter
+		{"\x1b[3~\x1b[1;5C\x1bOP\x1b[I\x1b[<64;3;4M\x1bb", false, -1}, // delete, Ctrl-right, F1, focus, wheel, Alt-b
 	}
 	for _, c := range cases {
 		if got := submitKeyIndex(c.data, c.approval); got != c.want {

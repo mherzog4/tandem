@@ -582,13 +582,14 @@ func run() int {
 				}
 			}
 			// An escape sequence split across bursts ("ESC [" then "Z")
-			// must still be seen whole, so an unfinished one at the end of
-			// a burst waits for the next. After 50 ms a lone ESC is an
-			// Escape key press and goes out; escSent then glues it to a
-			// following "[" or "O" for scanning. ponytail: another partial
-			// sequence still open after 50 ms is dropped (an Alt-[ is lost).
+			// must still be scanned whole, so an unfinished one at the end
+			// of a burst is carried into the next. carrySent counts how
+			// much of the carry already went to the agent: after 50 ms a
+			// lone ESC is an Escape key press and goes out, but stays in
+			// the carry, so whatever follows is still scanned with it.
+			// ponytail: a partial like Alt-[ waits for the next key.
 			var carry string
-			escSent := false
+			carrySent := 0
 			hold := time.NewTimer(time.Hour)
 			hold.Stop()
 			for {
@@ -599,26 +600,23 @@ func run() int {
 						return
 					}
 					kb = k
-					kb.data = carry + kb.data
 				case <-hold.C:
-					if carry == "\x1b" {
+					if carry == "\x1b" && carrySent == 0 {
 						inject(carry)
-						escSent = true
+						carrySent = 1 // sent, but still open for scanning
 					}
-					carry = ""
+					// Any other partial stays open until the next key
+					// completes it, so it is always scanned whole.
 					continue
 				}
-				carry = ""
 				hold.Stop()
-				if j := escPending(kb.data); j >= 0 {
-					carry, kb.data = kb.data[j:], kb.data[:j]
+				data, sent := carry+kb.data, carrySent // data[:sent] already went out
+				carry, carrySent = "", 0
+				if j := escPending(data); j >= 0 {
+					carry, carrySent = data[j:], max(0, sent-j)
+					data, sent = data[:j], min(sent, j)
 					hold.Reset(50 * time.Millisecond)
 				}
-				data, sent := kb.data, 0 // data[:sent] already went out
-				if escSent && data != "" && (data[0] == '[' || data[0] == 'O') {
-					data, sent = "\x1b"+data, 1
-				}
-				escSent = false
 				approval := guard.PromptTail(guard.Screen(link.TailSince(promptMark.Load(), 4096)), 12)
 				// With the shutter on, the screen is unknown: answer keys
 				// count as submits, and every submit is halted below.
@@ -626,7 +624,9 @@ func run() int {
 				for data != "" {
 					i := submitKeyIndex(data, approval != "" || hidden)
 					if i < 0 {
-						inject(data[sent:])
+						if sent < len(data) {
+							inject(data[sent:])
+						}
 						break
 					}
 					if i > sent {
@@ -866,16 +866,34 @@ func titleSafe(s string) string {
 // Ctrl-Z (suspends the agent to the shell).
 const submitKeys = "\r\n\x0f\x18\x1a"
 
-// modeSeq reports a CSI key sequence that is submit-class: Shift-Tab
-// (back-tab, CSI Z with any parameters, or the kitty CSI ... u form),
-// which switches Claude Code's permission mode, for example to
-// auto-accept edits. X10 mouse reports (CSI M + 3 bytes) never count.
-func modeSeq(seq string) bool {
-	if len(seq) < 3 || seq[1] != '[' || seq[2] == 'M' {
+// harmlessSeq reports an escape sequence that can't submit or change a
+// mode: Alt+key (ESC x), cursor and editing keys (CSI/SS3 arrows, Home,
+// End, CSI n ~), function keys F1-F4, focus reports, and mouse reports.
+// Everything else, such as Shift-Tab (CSI Z, which switches Claude Code's
+// permission mode), keypad Enter (SS3 M), and modifyOtherKeys or kitty
+// encodings of Enter/Tab (CSI 27;m;k ~, CSI ... u), is submit-class:
+// deny by default, so a new encoding gets checked, not waved through.
+func harmlessSeq(seq string) bool {
+	switch {
+	case len(seq) == 1:
+		return true // a lone Escape press
+	case len(seq) == 2:
+		return true // ESC x: Alt+key; ESC + control byte never forms one
+	case seq[1] == 'O':
+		return len(seq) == 3 && strings.IndexByte("ABCDHFPQRS", seq[2]) >= 0
+	case seq[1] != '[':
+		return false
+	case len(seq) == 6 && seq[2] == 'M':
+		return true // X10 mouse report
+	}
+	params, f := seq[2:len(seq)-1], seq[len(seq)-1]
+	if strings.HasPrefix(params, "<") {
+		return (f == 'M' || f == 'm') && strings.Trim(params[1:], "0123456789;") == "" // SGR mouse
+	}
+	if strings.Trim(params, "0123456789;") != "" || strings.HasPrefix(params, "27;") {
 		return false
 	}
-	f := seq[len(seq)-1]
-	return f == 'Z' || f == 'u'
+	return strings.IndexByte("ABCDHFIO~", f) >= 0
 }
 
 // submitKeyLen is the length of the submit key at the start of s.
@@ -927,7 +945,7 @@ func submitKeyIndex(data string, approval bool) int {
 		c := data[i]
 		if c == 0x1b {
 			n := guard.EscLen(data[i:])
-			if modeSeq(data[i : i+n]) {
+			if !harmlessSeq(data[i : i+n]) {
 				return i
 			}
 			i += n - 1
