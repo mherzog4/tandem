@@ -133,10 +133,17 @@ func (e Event) IsSubmit() bool {
 	switch e.Code {
 	case "Enter":
 		return true
-	case "KeyJ", "KeyM", "KeyO", "KeyX":
+	case "KeyJ", "KeyM", "KeyO", "KeyX", "KeyZ":
 		return e.Ctrl
+	case "Tab":
+		return e.Shift // back-tab switches an agent's permission mode
 	}
 	return false
+}
+
+// IsPaste reports a paste shortcut (Ctrl-V or Cmd-V).
+func (e Event) IsPaste() bool {
+	return e.T == "key" && e.Down && e.Code == "KeyV" && (e.Ctrl || e.Meta)
 }
 
 // Unguardable reports an event whose effect the guard can't read from

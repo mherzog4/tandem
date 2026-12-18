@@ -56,6 +56,8 @@ func TestSubmitKeyIndex(t *testing.T) {
 		{"\x1b\r", false, 1},     // ESC must not swallow the Enter after it
 		{"\x1b[1;\rA", false, 4}, // nor a malformed CSI hide one
 		{"\x1b[M\r!!", false, 3}, // nor a fake X10 mouse report
+		{"ab\x1b[Z", false, 2},   // Shift-Tab switches the permission mode
+		{"\x1b[A\x1a", false, 3}, // Ctrl-Z after an arrow
 	}
 	for _, c := range cases {
 		if got := submitKeyIndex(c.data, c.approval); got != c.want {

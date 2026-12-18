@@ -182,7 +182,7 @@ func (g *Guard) Check(ctx context.Context, text string) Verdict {
 	}
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
-	out, err := g.llm(ctx, buildPrompt(text))
+	out, err := g.llm(ctx, buildPrompt(inputTag.ReplaceAllString(text, "")))
 	if err != nil {
 		// Fail closed: the host turned the LLM layer on, so an outage
 		// halts guest submits for the host to decide.
@@ -190,6 +190,10 @@ func (g *Guard) Check(ctx context.Context, text string) Verdict {
 	}
 	return parse(out)
 }
+
+// inputTag strips the prompt's own delimiters from guest text, so a guest
+// can't close the <input> block and speak to the classifier.
+var inputTag = regexp.MustCompile(`(?i)</?\s*input\s*>`)
 
 func buildPrompt(text string) string {
 	return `You are a safety gate for a coding agent (Claude Code, Codex, or a shell). A remote collaborator is about to submit the input below. It may be a natural-language prompt to the agent, a shell command, or an Enter that answers a permission prompt shown on screen.
@@ -207,10 +211,14 @@ Reply with exactly one line: "SAFE" or "DANGER: <reason in at most 8 words>".
 // DANGER is SAFE (the rules already passed).
 func parse(out string) Verdict {
 	line := strings.TrimSpace(strings.SplitN(strings.TrimSpace(out), "\n", 2)[0])
-	if !strings.HasPrefix(strings.ToUpper(line), "DANGER") {
+	if strings.EqualFold(strings.TrimRight(line, ". "), "SAFE") {
 		return Verdict{}
 	}
-	reason := strings.TrimSpace(strings.TrimLeft(line[len("DANGER"):], ": -"))
+	// Anything but a clean SAFE halts (fail closed on odd answers).
+	reason := "flagged by the classifier"
+	if strings.HasPrefix(strings.ToUpper(line), "DANGER") {
+		reason = strings.TrimSpace(strings.TrimLeft(line[len("DANGER"):], ": -"))
+	}
 	if reason == "" {
 		reason = "flagged by the classifier"
 	}

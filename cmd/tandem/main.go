@@ -395,6 +395,7 @@ func run() int {
 		// OSC title sequence so it never corrupts the wrapped TUI's screen.
 		var titleMu sync.Mutex
 		shuttered := false
+		var shutterOn atomic.Bool // for the guard: it can't see the screen while the shutter is on
 		guestN := 0
 		setTitle := func() {
 			titleMu.Lock()
@@ -465,6 +466,7 @@ func run() int {
 		opts.Intercepts = map[byte]func(){
 			0x1C: func() { // Ctrl-\ : shutter
 				shuttered = !shuttered
+				shutterOn.Store(shuttered)
 				link.SetShuttered(shuttered)
 				fmt.Fprint(os.Stdout, "\a") // bell: state changed
 				setTitle()
@@ -581,9 +583,12 @@ func run() int {
 			}
 			for kb := range keysCh {
 				approval := guard.PromptTail(guard.Screen(link.TailSince(promptMark.Load(), 4096)), 12)
+				// With the shutter on, the screen is unknown: answer keys
+				// count as submits, and every submit is halted below.
+				hidden := shutterOn.Load()
 				data := kb.data
 				for data != "" {
-					i := submitKeyIndex(data, approval != "")
+					i := submitKeyIndex(data, approval != "" || hidden)
 					if i < 0 {
 						inject(data)
 						break
@@ -593,11 +598,19 @@ func run() int {
 					if mirrorOn {
 						gate = b.Doc.Text() + "\n" + gate
 					}
-					if v := check(gate); v.Danger {
+					v := check(gate)
+					if hidden {
+						v = guard.Verdict{Danger: true, Reason: "privacy shutter on: the guard can't see the screen"}
+					}
+					if v.Danger {
 						halt(kb.who, v)
 						break // drop the submit key and the rest of this burst
 					}
-					key := data[i : i+1]
+					n := 1
+					if strings.HasPrefix(data[i:], shiftTab) {
+						n = len(shiftTab)
+					}
+					key := data[i : i+n]
 					injector.Submit(sign.SignRaw(key))
 					promptMark.Store(link.Mark())
 					approval = "" // answered; anything new arrives in a later burst
@@ -607,7 +620,7 @@ func run() int {
 							flushMirroredSubmit()
 						}
 					}
-					data = data[i+1:]
+					data = data[i+n:]
 				}
 			}
 		}()
@@ -635,6 +648,11 @@ func run() int {
 						continue
 					}
 					switch {
+					case e.IsPaste():
+						// The paste comes from the host's clipboard, and
+						// the guard can't read it before an Enter runs it.
+						halt(de.who, guard.Verdict{Danger: true, Reason: "paste stays with you"})
+						continue
 					case *strict && e.Unguardable():
 						// Clicks and shortcuts can run things the guard
 						// can't read; strict mode lets only plain typing,
@@ -802,10 +820,15 @@ func titleSafe(s string) string {
 	return s
 }
 
-// submitKeys are the bytes that can run a line in a shell or agent TUI:
-// Enter (CR), Ctrl-J (LF), Ctrl-O (bash operate-and-get-next), and
-// Ctrl-X (prefix of edit-and-execute-command).
-const submitKeys = "\r\n\x0f\x18"
+// submitKeys are the bytes that can run a line or change what runs in a
+// shell or agent TUI: Enter (CR), Ctrl-J (LF), Ctrl-O (bash
+// operate-and-get-next), Ctrl-X (prefix of edit-and-execute-command), and
+// Ctrl-Z (suspends the agent to the shell).
+const submitKeys = "\r\n\x0f\x18\x1a"
+
+// shiftTab (back-tab) switches Claude Code's permission mode, for example
+// to auto-accept edits, so it is a submit-class key too.
+const shiftTab = "\x1b[Z"
 
 // submitKeyIndex returns the index of the first byte in data that could
 // submit something: any of submitKeys, and while an approval prompt is on
@@ -817,6 +840,9 @@ func submitKeyIndex(data string, approval bool) int {
 	for i := 0; i < len(data); i++ {
 		c := data[i]
 		if c == 0x1b {
+			if strings.HasPrefix(data[i:], shiftTab) {
+				return i
+			}
 			i += guard.EscLen(data[i:]) - 1
 			continue
 		}

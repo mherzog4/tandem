@@ -51,6 +51,7 @@ func TestTextForGuard(t *testing.T) {
 		{T: "key", Code: "KeyM", Down: true, Ctrl: true},
 		{T: "key", Code: "KeyO", Down: true, Ctrl: true},
 		{T: "key", Code: "KeyX", Down: true, Ctrl: true, Shift: true},
+		{T: "key", Code: "Tab", Down: true, Shift: true},
 	} {
 		if !e.IsSubmit() {
 			t.Errorf("submit not recognized: %+v", e)
@@ -60,6 +61,7 @@ func TestTextForGuard(t *testing.T) {
 		{T: "key", Code: "KeyJ", Down: true},
 		{T: "key", Code: "Enter"}, // key up
 		{T: "down", Button: 1},
+		{T: "key", Code: "Tab", Down: true},
 	} {
 		if e.IsSubmit() {
 			t.Errorf("not a submit: %+v", e)

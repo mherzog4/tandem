@@ -131,7 +131,8 @@ Ctrl/Alt/Meta shortcuts are halted, since the guard can't read their effect. A h
 ### The prompt guard (`internal/guard`)
 
 Every guest-originated submit passes the guard before its submit key is
-written: `submit`, each Enter, Ctrl-J, Ctrl-O, or Ctrl-X in `keys` (an
+written: `submit`, each Enter, Ctrl-J, Ctrl-O, Ctrl-X, Ctrl-Z, or Shift-Tab
+(which switches Claude Code's permission mode) in `keys` (an
 escape sequence never covers a control byte, see `guard.EscLen`), each
 Enter in `desk`, and, while an approval prompt is
 on screen, the keys that answer it (`1`-`3`, `y`, `a`; escape sequences
@@ -140,7 +141,11 @@ and X10 mouse bytes are skipped). The text checked is the Composer text
 (`guard.LineBuf`), and the screen tail since the last answer if it looks
 like an approval prompt. Rules (local regexes) always run; an LLM layer
 runs when `ANTHROPIC_API_KEY` is set, with a 4 s limit, and halts on error
-(fail closed). `--strict-control` halts every guest submit. A danger verdict drops the submit key and the
+(fail closed); only an exact `SAFE` answer passes, and `<input>` tags are
+stripped from guest text first. While the privacy shutter is on, the guard
+can't see the screen, so every guest submit is halted. On the desktop, a
+paste shortcut (Ctrl/Cmd+V) is halted: it pastes the host's clipboard,
+which the guard can't read. `--strict-control` halts every guest submit. A danger verdict drops the submit key and the
 rest of that burst, rings the host bell, sets the title, and broadcasts
 `halted {author, reason}`. The text stays in the input line for the host
 to judge. The host's own keys are never classified or blocked.

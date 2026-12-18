@@ -178,7 +178,8 @@ main display and a US key layout.
 ### Prompt guard
 
 Every submit from a guest passes a classifier first: the **▶ run** prompt,
-each Enter (and Ctrl-J, Ctrl-O, Ctrl-X) under remote control, each Enter on
+each Enter (and Ctrl-J, Ctrl-O, Ctrl-X, Ctrl-Z, Shift-Tab) under remote
+control, each Enter on
 a controlled desktop, and, while an agent permission prompt is on screen,
 the keys that answer it (`1`-`3`, `y`, `a`). If it looks dangerous
 (for example `rm -rf`, a force push, `DROP TABLE`, `curl … | sh`, reading
@@ -192,7 +193,9 @@ prompt starts to match a rule, the title also warns you with
 The local rules always run with no network. With `ANTHROPIC_API_KEY` set,
 an LLM classifier (`claude-haiku-5-5`, or `TANDEM_GUARD_MODEL`) also checks
 text that passes the rules. It has a 4-second limit. If the API fails, the
-submit is halted for you to decide (fail closed). With `--strict-control`,
+submit is halted for you to decide (fail closed). While your privacy
+shutter is on, every guest submit is halted, because the guard can't see
+the screen. With `--strict-control`,
 every guest submit is halted, and you press Enter for each one. The guard sees only the redacted stream that
 guests see.
 
