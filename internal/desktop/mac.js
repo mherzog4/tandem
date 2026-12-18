@@ -54,7 +54,7 @@ function run() {
   let buf = "";
   for (;;) {
     const data = stdin.availableData;
-    if (data.length === 0) break; // tandem closed the pipe
+    if (!data || Number(data.length) === 0) break; // tandem closed the pipe (bridged length is boxed)
     buf += $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding).js;
     let i;
     while ((i = buf.indexOf("\n")) >= 0) {

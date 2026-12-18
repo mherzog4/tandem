@@ -29,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Event is one input event from the controlling guest.
@@ -276,7 +277,16 @@ func (d *Driver) ReleaseAll() {
 func (d *Driver) Close() {
 	d.ReleaseAll()
 	_ = d.w.Close()
-	_ = d.cmd.Wait()
+	// The helper should exit on EOF; never let a stuck one hang tandem's
+	// exit.
+	done := make(chan struct{})
+	go func() { _ = d.cmd.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		_ = d.cmd.Process.Kill()
+		<-done
+	}
 	if d.tmp != "" {
 		_ = os.Remove(d.tmp)
 	}
