@@ -634,14 +634,21 @@ func run() int {
 					if err != nil {
 						continue
 					}
-					if e.IsEnter() {
+					switch {
+					case *strict && e.Unguardable():
+						// Clicks and shortcuts can run things the guard
+						// can't read; strict mode lets only plain typing,
+						// moves, and scrolls through.
+						halt(de.who, guard.Verdict{Danger: true, Reason: "strict control: clicks and shortcuts stay with you"})
+						continue
+					case e.IsSubmit():
 						if v := check(line.String()); v.Danger {
 							halt(de.who, v)
 							continue
 						}
 						line.Reset()
-					} else if t := e.Text(); t != "" {
-						line.Feed(t)
+					case e.Text() != "":
+						line.Feed(e.Text())
 					}
 					_ = desk.Send(e)
 				}

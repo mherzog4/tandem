@@ -156,8 +156,10 @@ mouse and keyboard, as in Tuple. Open your host link (the one with `&h=`)
 in a browser, join the call, and share your entire screen. When you pass
 control with `Ctrl-]`, the guest's view of your screen gets a purple
 outline: their clicks, drags, scrolls, and keys go to your machine. Click
-the tile's caption to view it full screen. Each Enter they type passes the
-prompt guard. Taking control back or a guest leaving releases any held
+the tile's caption to view it full screen. Each Enter (or Ctrl-J, Ctrl-M,
+Ctrl-O, Ctrl-X) they type passes the prompt guard. With `--strict-control`,
+clicks and Ctrl/Alt/Cmd shortcuts are halted too, so the guest can only
+type, move, and scroll. Taking control back or a guest leaving releases any held
 mouse button.
 
 - macOS: give your terminal app Accessibility permission (System Settings >

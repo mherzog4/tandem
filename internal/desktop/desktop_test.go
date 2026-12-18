@@ -45,8 +45,29 @@ func TestTextForGuard(t *testing.T) {
 			t.Errorf("%+v -> %q, want %q", c.e, got, c.want)
 		}
 	}
-	if !(Event{T: "key", Code: "Enter", Down: true}).IsEnter() {
-		t.Fatal("Enter not recognized")
+	for _, e := range []Event{
+		{T: "key", Code: "Enter", Down: true},
+		{T: "key", Code: "KeyJ", Down: true, Ctrl: true},
+		{T: "key", Code: "KeyM", Down: true, Ctrl: true},
+		{T: "key", Code: "KeyO", Down: true, Ctrl: true},
+		{T: "key", Code: "KeyX", Down: true, Ctrl: true, Shift: true},
+	} {
+		if !e.IsSubmit() {
+			t.Errorf("submit not recognized: %+v", e)
+		}
+	}
+	for _, e := range []Event{
+		{T: "key", Code: "KeyJ", Down: true},
+		{T: "key", Code: "Enter"}, // key up
+		{T: "down", Button: 1},
+	} {
+		if e.IsSubmit() {
+			t.Errorf("not a submit: %+v", e)
+		}
+	}
+	if !(Event{T: "down", Button: 1}).Unguardable() || !(Event{T: "key", Code: "KeyV", Down: true, Meta: true}).Unguardable() ||
+		(Event{T: "key", Code: "KeyA", Down: true, Shift: true}).Unguardable() || (Event{T: "move"}).Unguardable() {
+		t.Fatal("Unguardable classification wrong")
 	}
 }
 

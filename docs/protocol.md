@@ -124,8 +124,9 @@ client sends `desk` events only from that tab's screen-share tile. The
 host daemon validates each event (`desktop.Parse`: known type, positions
 in range, a key from a fixed table) and hands it to the OS helper
 (`osascript` JXA on macOS, `xdotool` on X11, or `TANDEM_DESKTOP_HELPER`).
-Each Enter key-down passes the guard with the text typed since the last
-Enter. A hand-off or a leave releases held buttons.
+Each submit key-down (Enter, or Ctrl-J/M/O/X) passes the guard with the
+text typed since the last one. With `--strict-control`, mouse buttons and
+Ctrl/Alt/Meta shortcuts are halted, since the guard can't read their effect. A hand-off or a leave releases held buttons.
 
 ### The prompt guard (`internal/guard`)
 

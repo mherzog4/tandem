@@ -123,8 +123,28 @@ func (e Event) Text() string {
 	return k.low
 }
 
-// IsEnter reports a Return key press.
-func (e Event) IsEnter() bool { return e.T == "key" && e.Down && e.Code == "Enter" }
+// IsSubmit reports a key press that can run a line in a terminal or
+// shell: Return, and Ctrl-J/M/O/X (LF, CR, operate-and-get-next, and the
+// edit-and-execute prefix), with or without other modifiers.
+func (e Event) IsSubmit() bool {
+	if e.T != "key" || !e.Down {
+		return false
+	}
+	switch e.Code {
+	case "Enter":
+		return true
+	case "KeyJ", "KeyM", "KeyO", "KeyX":
+		return e.Ctrl
+	}
+	return false
+}
+
+// Unguardable reports an event whose effect the guard can't read from
+// typed text: a mouse button (a click can press "Run" or paste a line)
+// or a shortcut with Ctrl, Alt, or Meta. --strict-control halts these.
+func (e Event) Unguardable() bool {
+	return e.T == "down" || e.T == "up" || (e.T == "key" && e.Down && (e.Ctrl || e.Alt || e.Meta))
+}
 
 //go:embed mac.js
 var macScript string
