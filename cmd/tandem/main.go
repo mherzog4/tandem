@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -588,7 +589,7 @@ func run() int {
 			// lone ESC is an Escape key press and goes out, but stays in
 			// the carry, so whatever follows is still scanned with it.
 			// ponytail: a partial like Alt-[ waits for the next key.
-			var carry string
+			var carry, carryWho string
 			carrySent := 0
 			hold := time.NewTimer(time.Hour)
 			hold.Stop()
@@ -610,10 +611,16 @@ func run() int {
 					continue
 				}
 				hold.Stop()
+				if kb.who != carryWho {
+					carry, carrySent = "", 0 // never glue one guest's keys onto another's
+				}
 				data, sent := carry+kb.data, carrySent // data[:sent] already went out
 				carry, carrySent = "", 0
-				if j := escPending(data); j >= 0 {
-					carry, carrySent = data[j:], max(0, sent-j)
+				// A partial longer than maxCarry is no key sequence: let it
+				// through to be scanned (and checked) as is, so the carry
+				// can't grow without bound.
+				if j := escPending(data); j >= 0 && len(data)-j <= maxCarry {
+					carry, carrySent, carryWho = data[j:], max(0, sent-j), kb.who
 					data, sent = data[:j], min(sent, j)
 					hold.Reset(50 * time.Millisecond)
 				}
@@ -878,7 +885,9 @@ func harmlessSeq(seq string) bool {
 	case len(seq) == 1:
 		return true // a lone Escape press
 	case len(seq) == 2:
-		return true // ESC x: Alt+key; ESC + control byte never forms one
+		// Alt+key: only word motion and word delete are known inert;
+		// other Meta bindings (Alt+M, Alt+P, ...) can switch modes.
+		return strings.IndexByte("bfdBFD\x7f", seq[1]) >= 0
 	case seq[1] == 'O':
 		return len(seq) == 3 && strings.IndexByte("ABCDHFPQRS", seq[2]) >= 0
 	case seq[1] != '[':
@@ -890,10 +899,45 @@ func harmlessSeq(seq string) bool {
 	if strings.HasPrefix(params, "<") {
 		return (f == 'M' || f == 'm') && strings.Trim(params[1:], "0123456789;") == "" // SGR mouse
 	}
-	if strings.Trim(params, "0123456789;") != "" || strings.HasPrefix(params, "27;") {
+	nums, ok := csiParams(params)
+	if !ok {
 		return false
 	}
-	return strings.IndexByte("ABCDHFIO~", f) >= 0
+	switch {
+	case f == 'I' || f == 'O': // focus in/out
+		return len(nums) == 0
+	case strings.IndexByte("ABCDHF", f) >= 0: // arrows, Home, End: [1;mod]
+		return len(nums) == 0 || (len(nums) == 2 && nums[0] == 1 && nums[1] <= 16)
+	case f == '~': // editing and function keys: key[;mod], exact key codes only
+		if len(nums) == 0 || len(nums) > 2 || (len(nums) == 2 && nums[1] > 16) {
+			return false
+		}
+		switch nums[0] {
+		case 1, 2, 3, 4, 5, 6, 11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 23, 24:
+			return true
+		}
+	}
+	return false
+}
+
+// maxCarry bounds an unfinished escape sequence held between bursts.
+const maxCarry = 32
+
+// csiParams parses "1;5" into numbers. Empty params give none; anything
+// but digits and single semicolons, or a number over 255, fails.
+func csiParams(p string) ([]int, bool) {
+	if p == "" {
+		return nil, true
+	}
+	var out []int
+	for _, f := range strings.Split(p, ";") {
+		n, err := strconv.Atoi(f)
+		if err != nil || n < 0 || n > 255 || strings.TrimLeft(f, "+-") != f {
+			return nil, false
+		}
+		out = append(out, n)
+	}
+	return out, true
 }
 
 // submitKeyLen is the length of the submit key at the start of s.

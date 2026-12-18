@@ -134,11 +134,12 @@ Every guest-originated submit passes the guard before its submit key is
 written: `submit`, each Enter, Ctrl-J, Ctrl-O, Ctrl-X, Ctrl-Z, or Shift-Tab
 (which switches Claude Code's permission mode) in `keys` (an
 escape sequence never covers a control byte, see `guard.EscLen`).
-Escape sequences are deny-by-default: only arrows, Home/End, CSI n ~,
-F1-F4, focus and mouse reports, and Alt+key pass unchecked; every other
+Escape sequences are deny-by-default: only arrows and Home/End (with a
+modifier), editing and function keys with exact `CSI n ~` codes, F1-F4,
+focus and mouse reports, and Alt+B/F/D/Backspace pass unchecked; every other
 sequence (Shift-Tab, keypad Enter, modifyOtherKeys, kitty keys) is
-submit-class. A sequence split across bursts is carried and scanned
-whole, each
+submit-class. A sequence split across bursts (up to 32 bytes, from
+the same guest) is carried and scanned whole, each
 Enter in `desk`, and, while an approval prompt is
 on screen, the keys that answer it (`1`-`3`, `y`, `a`; escape sequences
 and X10 mouse bytes are skipped). The text checked is the Composer text
