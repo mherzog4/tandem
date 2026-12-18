@@ -60,6 +60,7 @@ var knownAgentsMD = map[string]bool{
 	"amp":          true, // Sourcegraph Amp
 	"opencode":     true, // OpenCode
 	"droid":        true, // Factory
+	"pi":           true, // pi coding agent (reads AGENTS.md)
 }
 
 // Detect classifies argv into an injection Kind. Claude Code gets the

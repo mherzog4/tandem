@@ -83,6 +83,16 @@
       return;
     }
 
+    // Stable room links (Slack, calendar) can be opened before the
+    // engineer starts the session: wait here instead of failing.
+    for (;;) {
+      const live = await fetch(`/live/${encodeURIComponent(id)}`).then((r) => r.ok, () => false);
+      if (live) break;
+      errEl.textContent = "The engineer hasn't started this session yet. This page joins as soon as they do…";
+      await new Promise((r) => setTimeout(r, 5000));
+    }
+    errEl.textContent = "";
+
     joinEl.style.display = "none";
     appEl.style.display = "block";
 
@@ -101,13 +111,365 @@
     // "ran" for a beat before recomputing.
     const turnEl = document.getElementById("turnchip");
     let ranTimer = null;
-    function setTurn(state) {
+    function setTurn(state, text) {
       turnEl.className = "badge chip-" + state;
-      turnEl.textContent = state === "yours" ? "your turn" : state === "reviewing" ? "engineer reviewing" : "engineer ran it";
+      turnEl.textContent = text || (state === "yours" ? "your turn" : state === "reviewing" ? "engineer reviewing" : "engineer ran it");
     }
     function refreshTurn() {
       if (ranTimer) return;
-      setTurn(comp.chars.length > 0 ? "reviewing" : "yours");
+      if (iHaveControl) setTurn("control", "🎮 you have control");
+      else if (ctlHolder) setTurn("control", `🎮 ${ctlHolder} has control`);
+      else setTurn(comp.chars.length > 0 ? "reviewing" : "yours");
+    }
+
+    // ---- Control handoff --------------------------------------------
+    // The engineer can pass control (submit the shared prompt) to one
+    // tab. This tab announces only SHA-256(secret); the secret itself
+    // leaves only inside a "submit", which the relay forwards to the host
+    // alone. Names are claimed, so control binds to the tab, not the name.
+    const hex = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
+    const ctlSecret = hex(crypto.getRandomValues(new Uint8Array(32)));
+    const ctlId = crypto.subtle.digest("SHA-256", new TextEncoder().encode(ctlSecret)).then(hex);
+    let ctlHolder = "", iHaveControl = false, ctlAnnounced = false;
+    let deskTab = ""; // host's tab id when the host runs --desktop-control
+    const crun = document.getElementById("crun");
+    async function onControl(ctrl) {
+      if (!ctlAnnounced) {
+        ctlAnnounced = true;
+        // The host link's capability marks this tab as the host's own, so
+        // its screen share is the desktop a controller may drive.
+        sendCtrl({ type: "hello", author: name, token: await ctlId, text: hostToken || "" });
+      }
+      iHaveControl = !!ctrl.id && ctrl.id === (await ctlId);
+      ctlHolder = iHaveControl ? "" : (ctrl.author || "");
+      crun.hidden = !iHaveControl;
+      // Full remote control: the terminal takes this tab's keyboard and
+      // mouse while it holds control (xterm turns clicks and scrolls into
+      // the mouse reports the agent's TUI asked for).
+      term.options.disableStdin = !iHaveControl;
+      document.getElementById("termwrap").classList.toggle("driving", iHaveControl);
+      if (iHaveControl) term.focus();
+      deskTab = ctrl.desktop || "";
+      refreshDesk();
+      refreshTurn();
+    }
+    // ---- Call: voice, webcam, screen share (WebRTC) -------------------
+    // Tuple-style call between browsers. Media is peer to peer and
+    // DTLS-SRTP encrypted; only signaling (SDP/ICE) rides the sealed
+    // channel, forwarded by the host broker, which stamps the sender's
+    // verified tab ID and name. Tracks come and go mid-call (camera,
+    // screen), so each pair uses "perfect negotiation": the tab with the
+    // smaller ID is polite and yields on an offer collision.
+    // ICE servers come from the relay (/ice), so operators can add TURN.
+    const voiceBtn = document.getElementById("voicebtn");
+    const muteBtn = document.getElementById("mutebtn");
+    const camBtn = document.getElementById("cambtn");
+    const screenBtn = document.getElementById("screenbtn");
+    const stageEl = document.getElementById("stage");
+    const ICE = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
+    const peers = new Map(); // tab id -> RTCPeerConnection
+    const local = { mic: null, cam: null, screen: null }; // MediaStreams
+    const remoteKinds = new Map(); // stream id -> "camera" | "screen"
+    let inCall = false;
+    let rtcChain = Promise.resolve();
+    const rtcSend = (to, signal) =>
+      sendCtrl({ type: "rtc", author: name, token: ctlSecret, to, text: JSON.stringify(signal) });
+    const localStreams = () => Object.values(local).filter(Boolean);
+    const kindOf = (s) => (s === local.screen ? "screen" : s === local.cam ? "camera" : "mic");
+
+    function tile(key, label, stream, opts = {}) {
+      let el = stageEl.querySelector(`[data-key="${CSS.escape(key)}"]`);
+      if (!el) {
+        el = document.createElement("div");
+        el.className = "tile" + (opts.screen ? " screen" : "");
+        el.dataset.key = key;
+        const v = document.createElement("video");
+        v.autoplay = true;
+        v.playsInline = true;
+        v.muted = true; // audio plays through separate elements
+        const cap = document.createElement("small");
+        el.append(v, cap);
+        // Click a tile to view it full screen (a screen share at 5K); the
+        // caption always does, since a driven desktop takes the clicks.
+        const zoom = () => (document.fullscreenElement ? document.exitFullscreen() : el.requestFullscreen?.());
+        el.addEventListener("click", () => { if (!deskOn(el)) zoom(); });
+        cap.addEventListener("click", (e) => { e.stopPropagation(); zoom(); });
+        if (opts.from) el.dataset.from = opts.from;
+        if (opts.screen && opts.from) wireDesk(el, v);
+        stageEl.appendChild(el);
+        refreshDesk();
+      }
+      el.querySelector("small").textContent = label;
+      el.querySelector("video").srcObject = stream;
+      stageEl.hidden = false;
+    }
+    // ---- Desktop control -------------------------------------------
+    // With --desktop-control, the guest holding control drives the host's
+    // real mouse and keyboard through the host's screen-share tile.
+    // Positions go as fractions of the shared picture; the host maps them
+    // onto its display and runs each Enter past the prompt guard.
+    const deskOn = (el) => iHaveControl && !!deskTab && el.dataset.from === deskTab && el.classList.contains("screen");
+    function refreshDesk() {
+      for (const el of stageEl.querySelectorAll(".tile")) {
+        const on = deskOn(el);
+        el.classList.toggle("desk", on);
+        el.tabIndex = on ? 0 : -1;
+      }
+    }
+    let deskChain = Promise.resolve(), deskMove = null;
+    function sendDesk(ev) {
+      const text = JSON.stringify(ev);
+      deskChain = deskChain.then(() => sendCtrl({ type: "desk", author: name, token: ctlSecret, text }));
+    }
+    function wireDesk(el, v) {
+      // object-fit: contain letterboxes the picture; map inside it only.
+      const at = (e) => {
+        const r = v.getBoundingClientRect();
+        const vw = v.videoWidth || r.width, vh = v.videoHeight || r.height;
+        const k = Math.min(r.width / vw, r.height / vh);
+        const w = vw * k, h = vh * k;
+        const clamp = (n) => Math.min(1, Math.max(0, n));
+        return { x: clamp((e.clientX - r.left - (r.width - w) / 2) / w), y: clamp((e.clientY - r.top - (r.height - h) / 2) / h) };
+      };
+      el.addEventListener("pointermove", (e) => {
+        if (!deskOn(el)) return;
+        const first = !deskMove;
+        deskMove = { t: "move", ...at(e) };
+        if (first) requestAnimationFrame(() => { sendDesk(deskMove); deskMove = null; }); // one move per frame
+      });
+      for (const [type, t] of [["pointerdown", "down"], ["pointerup", "up"]]) {
+        el.addEventListener(type, (e) => {
+          if (!deskOn(el) || e.button > 2) return;
+          e.preventDefault();
+          if (t === "down") { el.focus(); el.setPointerCapture(e.pointerId); }
+          sendDesk({ t, button: e.button, ...at(e) });
+        });
+      }
+      el.addEventListener("contextmenu", (e) => { if (deskOn(el)) e.preventDefault(); });
+      el.addEventListener("wheel", (e) => {
+        if (!deskOn(el)) return;
+        e.preventDefault();
+        sendDesk({ t: "wheel", dy: e.deltaMode === 1 ? e.deltaY * 40 : e.deltaY });
+      }, { passive: false });
+      for (const [type, down] of [["keydown", true], ["keyup", false]]) {
+        el.addEventListener(type, (e) => {
+          if (!deskOn(el)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          sendDesk({ t: "key", code: e.code, down, shift: e.shiftKey, ctrl: e.ctrlKey, alt: e.altKey, meta: e.metaKey });
+        });
+      }
+    }
+
+    function untile(key) {
+      stageEl.querySelector(`[data-key="${CSS.escape(key)}"]`)?.remove();
+      stageEl.hidden = !stageEl.children.length;
+    }
+
+    function dropPeer(id) {
+      const pc = peers.get(id);
+      if (!pc) return;
+      peers.delete(id);
+      for (const a of pc._audio) a.srcObject = null;
+      for (const sid of pc._streams) untile(`${id}:${sid}`);
+      pc.close();
+    }
+    async function peer(id, who) {
+      let pc = peers.get(id);
+      if (pc) return pc;
+      pc = new RTCPeerConnection(ICE);
+      Object.assign(pc, { _polite: (await ctlId) < id, _making: false, _ignore: false, _pending: [], _audio: [], _streams: new Set() });
+      peers.set(id, pc);
+      pc.onnegotiationneeded = async () => {
+        try {
+          pc._making = true;
+          await pc.setLocalDescription();
+          rtcSend(id, { sdp: pc.localDescription });
+        } catch { /* superseded by a newer negotiation */ } finally {
+          pc._making = false;
+        }
+      };
+      pc.onicecandidate = (e) => { if (e.candidate) rtcSend(id, { ice: e.candidate }); };
+      pc.ontrack = ({ track, streams }) => {
+        const s = streams[0];
+        if (track.kind === "audio") {
+          const a = new Audio();
+          a.srcObject = s;
+          a.play().catch(() => {});
+          pc._audio.push(a);
+          statusEl.textContent = `🔊 in a call with ${who}`;
+          return;
+        }
+        pc._streams.add(s.id);
+        const screen = remoteKinds.get(s.id) === "screen";
+        tile(`${id}:${s.id}`, screen ? `🖥 ${who}'s screen` : `📷 ${who}`, s, { screen, from: id });
+        s.onremovetrack = () => { if (!s.getTracks().length) untile(`${id}:${s.id}`); };
+      };
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "failed" || pc.connectionState === "closed") dropPeer(id);
+      };
+      // Tell the new peer what our video streams are, then send them.
+      for (const s of localStreams()) {
+        if (s !== local.mic) rtcSend(id, { stream: s.id, kind: kindOf(s) });
+        for (const t of s.getTracks()) tuneSender(pc.addTrack(t, s), s);
+      }
+      // Listen-only member: a receive-only m-line still starts the offer.
+      if (!localStreams().length) pc.addTransceiver("audio", { direction: "recvonly" });
+      return pc;
+    }
+
+    async function onRTC(ctrl) {
+      const me = await ctlId;
+      if (!inCall || ctrl.from === me || (ctrl.to !== "*" && ctrl.to !== me)) return;
+      let s;
+      try { s = JSON.parse(ctrl.signal); } catch { return; }
+      if (s.leave) return dropPeer(ctrl.from);
+      if (s.stream) return remoteKinds.set(s.stream, s.kind === "screen" ? "screen" : "camera");
+      if (s.gone) return untile(`${ctrl.from}:${s.gone}`);
+      if (s.join) return peer(ctrl.from, ctrl.author); // adding tracks starts the offer
+      const pc = await peer(ctrl.from, ctrl.author);
+      if (s.sdp) {
+        const collision = s.sdp.type === "offer" && (pc._making || pc.signalingState !== "stable");
+        pc._ignore = !pc._polite && collision;
+        if (pc._ignore) return;
+        await pc.setRemoteDescription(s.sdp); // polite side rolls back implicitly
+        for (const c of pc._pending.splice(0)) await pc.addIceCandidate(c).catch(() => {});
+        if (s.sdp.type === "offer") {
+          await pc.setLocalDescription();
+          rtcSend(ctrl.from, { sdp: pc.localDescription });
+        }
+      } else if (s.ice) {
+        if (pc.remoteDescription) await pc.addIceCandidate(s.ice).catch(() => {});
+        else pc._pending.push(s.ice);
+      }
+    }
+
+    // Screen shares keep their resolution (sharp code at up to 5K) and
+    // drop frame rate under congestion instead; cameras use defaults.
+    function tuneSender(sender, stream) {
+      if (stream !== local.screen) return;
+      const p = sender.getParameters();
+      p.degradationPreference = "maintain-resolution";
+      if (!p.encodings || !p.encodings.length) p.encodings = [{}];
+      p.encodings[0].maxBitrate = 8_000_000;
+      sender.setParameters(p).catch(() => { /* not negotiated yet; browser defaults apply */ });
+    }
+
+    // Publish a local stream to every peer (renegotiates), or withdraw it.
+    function publish(stream) {
+      const kind = kindOf(stream);
+      for (const [id, pc] of peers) {
+        if (kind !== "mic") rtcSend(id, { stream: stream.id, kind });
+        for (const t of stream.getTracks()) tuneSender(pc.addTrack(t, stream), stream);
+      }
+    }
+    function withdraw(key) {
+      const stream = local[key];
+      if (!stream) return;
+      local[key] = null;
+      for (const pc of peers.values()) {
+        for (const snd of pc.getSenders()) if (snd.track && stream.getTracks().includes(snd.track)) pc.removeTrack(snd);
+      }
+      for (const t of stream.getTracks()) t.stop();
+      if (key !== "mic") rtcSend("*", { gone: stream.id });
+      untile(`me:${key}`);
+    }
+
+    function setCallUI() {
+      voiceBtn.textContent = inCall ? "📞 leave call" : "📞 call";
+      voiceBtn.classList.toggle("active", inCall);
+      muteBtn.hidden = !local.mic;
+      camBtn.classList.toggle("active", !!local.cam);
+      screenBtn.classList.toggle("active", !!local.screen);
+      screenBtn.textContent = local.screen ? "🖥 stop sharing" : "🖥 share screen";
+    }
+    async function joinCall() {
+      if (inCall) return;
+      // The relay operator may add TURN servers (TANDEM_ICE_SERVERS).
+      const ice = await fetch("/ice").then((r) => r.json(), () => null).catch(() => null);
+      if (Array.isArray(ice) && ice.length) ICE.iceServers = ice;
+      try {
+        local.mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      } catch {
+        statusEl.textContent = "microphone blocked: you are in the call to listen and watch";
+      }
+      inCall = true;
+      muteBtn.textContent = "mute";
+      setCallUI();
+      rtcSend("*", { join: true });
+    }
+    function leaveCall() {
+      rtcSend("*", { leave: true });
+      for (const id of [...peers.keys()]) dropPeer(id);
+      for (const k of Object.keys(local)) withdraw(k);
+      remoteKinds.clear();
+      inCall = false;
+      setCallUI();
+    }
+    voiceBtn.addEventListener("click", () => (inCall ? leaveCall() : joinCall()));
+    muteBtn.addEventListener("click", () => {
+      const t = local.mic?.getAudioTracks()[0];
+      if (!t) return;
+      t.enabled = !t.enabled;
+      muteBtn.textContent = t.enabled ? "mute" : "🔇 unmute";
+    });
+    camBtn.addEventListener("click", async () => {
+      if (local.cam) { withdraw("cam"); return setCallUI(); }
+      await joinCall();
+      try {
+        local.cam = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } } });
+      } catch {
+        statusEl.textContent = "camera blocked: allow it in the browser to turn it on";
+        return;
+      }
+      tile("me:cam", "📷 you", local.cam);
+      publish(local.cam);
+      setCallUI();
+    });
+    screenBtn.addEventListener("click", async () => {
+      if (local.screen) { withdraw("screen"); return setCallUI(); }
+      await joinCall();
+      try {
+        // Up to 5K, like Tuple; "detail" tells the encoder to keep text sharp.
+        local.screen = await navigator.mediaDevices.getDisplayMedia({
+          video: { width: { ideal: 5120 }, height: { ideal: 2880 }, frameRate: { ideal: 30 } },
+          audio: false,
+        });
+      } catch {
+        return; // the person cancelled the picker
+      }
+      const vt = local.screen.getVideoTracks()[0];
+      vt.contentHint = "detail";
+      vt.addEventListener("ended", () => { withdraw("screen"); setCallUI(); }); // browser's own "Stop sharing"
+      tile("me:screen", "🖥 you are sharing", local.screen, { screen: true });
+      publish(local.screen);
+      setCallUI();
+    });
+    window.addEventListener("beforeunload", () => { if (inCall) rtcSend("*", { leave: true }); });
+
+    // Remote keys: batched per tick and sent in order (sealing is async,
+    // so a promise chain keeps keystrokes from overtaking each other).
+    let keyBuf = "", keyTimer = null, keyChain = Promise.resolve();
+    function sendKeys(d) {
+      if (!iHaveControl) return;
+      keyBuf += d;
+      if (keyTimer) return;
+      keyTimer = setTimeout(() => {
+        const all = keyBuf;
+        keyBuf = "";
+        keyTimer = null;
+        for (let i = 0; i < all.length; i += 1000) { // host caps a burst at 4 KiB
+          const text = all.slice(i, i + 1000);
+          keyChain = keyChain.then(() => sendCtrl({ type: "keys", author: name, token: ctlSecret, text }));
+        }
+      }, 8);
+    }
+
+    function runPrompt() {
+      // Wait for our own edits to be acked so the host submits exactly
+      // what this tab shows.
+      if (!iHaveControl || comp.chars.length === 0 || inflight || sendQueue.length) return;
+      sendCtrl({ type: "submit", author: name, token: ctlSecret });
     }
     function flashRan() {
       setTurn("ran");
@@ -124,6 +486,8 @@
       theme: { background: "#0d1117" },
     });
     term.open(document.getElementById("term"));
+    term.onData(sendKeys); // only while this tab holds control (disableStdin otherwise)
+    term.onBinary(sendKeys); // legacy X10 mouse reports
 
     // Reader mode: render xterm's already-resolved screen buffer as clean,
     // larger markdown so a nontechnical guest reads prose, not raw ANSI.
@@ -393,6 +757,13 @@
     });
 
     document.getElementById("cundo").addEventListener("click", () => sendCtrl({ type: "undo", author: name }));
+    crun.addEventListener("click", runPrompt);
+    cinput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && iHaveControl) {
+        e.preventDefault();
+        runPrompt();
+      }
+    });
 
     // ---- Dictation (FR9): push-to-talk via the browser's native
     // SpeechRecognition. No audio ever leaves through the relay and no
@@ -670,6 +1041,16 @@
         overlay.querySelector("pre").textContent = ctrl.markdown;
         overlay.style.display = "flex";
         statusEl.textContent = "session ended";
+      } else if (ctrl.type === "rtc") {
+        // One signal at a time: offers, answers and ICE must apply in order.
+        rtcChain = rtcChain.then(() => onRTC(ctrl)).catch(() => {});
+      } else if (ctrl.type === "halted") {
+        statusEl.textContent = `⛔ the guard halted ${ctrl.author}'s submit (${ctrl.reason}). Only the engineer can run it now.`;
+        setTurn("halted", "⛔ halted");
+        if (ranTimer) clearTimeout(ranTimer);
+        ranTimer = setTimeout(() => { ranTimer = null; refreshTurn(); }, 5000);
+      } else if (ctrl.type === "control") {
+        onControl(ctrl);
       } else if (ctrl.type === "submitted") {
         statusEl.textContent = "✓ the engineer ran it";
         flashRan();

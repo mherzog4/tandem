@@ -25,6 +25,8 @@ Early build. `prd.md` is the source of truth for requirements (FR1–FR24, NFR1�
 
 **Guests can write into the prompt, never execute.** Guest keystrokes/dictation go to a shared CRDT Composer buffer — never to the PTY's stdin. Only the host can submit, send interrupts, answer agent permission prompts, or reach the shell. This is a structural guarantee, not UI hiding or key filtering: guest clients must hold no code path that writes to the PTY, and the host daemon validates a host-local signature on all input before writing to stdin (FR21). Any design that gates guest keys by filtering control codes instead of routing them to a separate buffer is explicitly rejected in the PRD (§8.2).
 
+**One sanctioned exception: host-granted control.** The host can pass control (`Ctrl-]`) to one guest browser tab, as in Tuple. That tab then has full control of the agent terminal: keys, xterm mouse reports, and submitting the Composer prompt. The host daemon checks the tab's secret on every message (control binds to a tab commitment, never to a claimed name) and writes only through the host-signed injector; guest clients still hold no PTY code path of their own. Every guest submit key passes the prompt guard (`internal/guard`) first, and a dangerous one is halted for the host to decide. The host's own keys are never blocked. With `--desktop-control`, the holder also drives the host's real mouse and keyboard through the host's screen share (`internal/desktop`), and each typed Enter passes the guard. The host takes control back with `Ctrl-]`, and a leaving guest loses it. See `internal/broker/control.go` and docs/protocol.md.
+
 ## Architecture (planned, per PRD §8)
 
 Six components:
@@ -44,7 +46,7 @@ Build vs. reuse: transport/relay follows sshx and upterm prior art. The novel wo
 - Terminal fidelity over prettiness — fall back to raw fidelity, never a lossy transformation.
 - Sessions survive host network blips (local PTY buffering + replay) and guest refreshes (rejoin restores scrollback).
 - Secret redaction for guests on by default (API keys, tokens, .env output), host override.
-- v1 non-goals (do not build): guest execution in any form, >3 participants, IDE/GUI sharing, async collaboration, audio as a differentiator.
+- v1 non-goals (do not build): guest execution without host-granted control, >3 participants, IDE/GUI sharing, async collaboration, audio as a differentiator.
 
 ## Milestone order (PRD §11)
 

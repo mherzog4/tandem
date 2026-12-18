@@ -2,6 +2,7 @@ package hostlink
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/mherzog4/tandem/internal/e2e"
 	"github.com/mherzog4/tandem/internal/relay"
+	"github.com/mherzog4/tandem/internal/room"
 )
 
 type testSession struct {
@@ -209,5 +211,76 @@ func TestPingEcho(t *testing.T) {
 	case got := <-ts.link.Incoming:
 		t.Fatalf("ping leaked to Incoming: %q", got)
 	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// TestPresenceHookNamesGuests: join and leave both reach OnPresence with
+// the guest's name, which the host CLI hands to triggers.
+func TestPresenceHookNamesGuests(t *testing.T) {
+	ts := newTestSession(t)
+	got := make(chan string, 4)
+	ts.link.OnPresence = func(event, name string) { got <- event + ":" + name }
+
+	guest := ts.joinGuest(t, "dana")
+	guest.Close(websocket.StatusNormalClosure, "")
+
+	for _, want := range []string{"join:dana", "leave:dana"} {
+		select {
+		case g := <-got:
+			if g != want {
+				t.Fatalf("got %q, want %q", g, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timeout waiting for %q", want)
+		}
+	}
+}
+
+// TestRoomLinkIsStableAndOwned: the same claim gets the same link, a
+// second live host for the room is refused, and an unowned ID can't be
+// hosted by a guest who only knows it.
+func TestRoomLinkIsStableAndOwned(t *testing.T) {
+	srv := httptest.NewServer(relay.NewServer("http://relay.test"))
+	t.Cleanup(srv.Close)
+	wsBase := "ws" + strings.TrimPrefix(srv.URL, "http")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	claim := strings.Repeat("c", room.MinClaimLen)
+	key := e2e.NewKey()
+	a, err := ConnectRoom(ctx, wsBase, claim, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "http://relay.test/s/" + room.ID(claim) + "#" + e2e.FragmentParam + "=" + e2e.EncodeKey(key)
+	if a.JoinURL != want {
+		t.Fatalf("join URL %q, want %q", a.JoinURL, want)
+	}
+	if _, err := ConnectRoom(ctx, wsBase, claim, key); err == nil {
+		t.Fatal("second live host for the same room was accepted")
+	}
+	if _, err := ConnectRoom(ctx, wsBase, room.ID(claim), key); err == nil {
+		t.Fatal("room ID accepted as a claim")
+	}
+	resp, err := http.Get(srv.URL + "/live/" + room.ID(claim))
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("live check: %v %v", resp, err)
+	}
+	a.Close()
+}
+
+func TestTailSince(t *testing.T) {
+	ts := newTestSession(t)
+	_, _ = ts.link.Write([]byte("old prompt "))
+	m := ts.link.Mark()
+	if got := ts.link.TailSince(m, 100); len(got) != 0 {
+		t.Fatalf("nothing after mark, got %q", got)
+	}
+	_, _ = ts.link.Write([]byte("new output"))
+	if got := string(ts.link.TailSince(m, 100)); got != "new output" {
+		t.Fatalf("got %q", got)
+	}
+	if got := string(ts.link.TailSince(m, 3)); got != "put" {
+		t.Fatalf("cap not applied: %q", got)
 	}
 }

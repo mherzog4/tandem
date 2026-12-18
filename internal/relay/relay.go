@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/mherzog4/tandem/internal/room"
 	"github.com/mherzog4/tandem/web"
 )
 
@@ -76,6 +77,26 @@ type Server struct {
 	limiter     *ipLimiter
 	// Logf logs operational events; defaults to the stdlib logger.
 	Logf func(format string, args ...any)
+	// ICEServers is the WebRTC ICE server list (JSON array) that guest
+	// pages use for voice, from TANDEM_ICE_SERVERS. Add a TURN server
+	// here for strict NATs. Credentials in it are public to every guest.
+	ICEServers json.RawMessage
+}
+
+// defaultICE is public STUN only: enough for most home and office NATs.
+var defaultICE = json.RawMessage(`[{"urls":"stun:stun.l.google.com:19302"}]`)
+
+// parseICE accepts a JSON array of objects; anything else falls back to
+// the default so a typo can't break voice for every guest.
+func parseICE(v string) json.RawMessage {
+	var list []map[string]any
+	if v == "" || json.Unmarshal([]byte(v), &list) != nil || len(list) == 0 {
+		if v != "" {
+			log.Printf("relay: TANDEM_ICE_SERVERS is not a JSON array of ICE servers; using public STUN")
+		}
+		return defaultICE
+	}
+	return json.RawMessage(v)
 }
 
 // NewServer builds a relay. Caps are read from the environment for a
@@ -90,7 +111,8 @@ func NewServer(baseURL string) *Server {
 			envInt(os.Getenv, "TANDEM_CONN_PER_MIN", DefaultConnPerMinIP),
 			envInt(os.Getenv, "TANDEM_CONN_BURST", DefaultConnBurstIP),
 		),
-		Logf: log.Printf,
+		Logf:       log.Printf,
+		ICEServers: parseICE(os.Getenv("TANDEM_ICE_SERVERS")),
 	}
 }
 
@@ -126,6 +148,23 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, web.Assets, "player.html")
 	case strings.HasPrefix(r.URL.Path, "/static/"):
 		http.StripPrefix("/static/", http.FileServerFS(web.Assets)).ServeHTTP(w, r)
+	case strings.HasPrefix(r.URL.Path, "/live/"):
+		// Room links can be opened before the host starts; the guest page
+		// polls this instead of failing its socket. IDs are 128-bit
+		// random (or hashed), so this reveals nothing guessable.
+		s.mu.Lock()
+		sess := s.sessions[strings.TrimPrefix(r.URL.Path, "/live/")]
+		s.mu.Unlock()
+		if sess == nil {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintln(w, "live")
+	case r.URL.Path == "/ice":
+		// Voice config for guest pages (TURN/STUN list).
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(s.ICEServers)
 	case r.URL.Path == "/healthz":
 		fmt.Fprintln(w, "ok")
 	default:
@@ -168,6 +207,29 @@ func (s *Server) serveHost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id, sess = resumeID, cand
+	} else if claim := r.URL.Query().Get("room"); claim != "" {
+		// Stable room (internal/room): the ID is derived from the claim,
+		// so only the claim's holder can host it. A live host keeps the
+		// room; one in its grace period is replaced by the returning
+		// owner (who proved ownership with the claim).
+		if len(claim) < room.MinClaimLen || len(claim) > 256 {
+			http.Error(w, "bad room claim", http.StatusBadRequest)
+			return
+		}
+		id = room.ID(claim)
+		s.mu.Lock()
+		cand := s.sessions[id]
+		s.mu.Unlock()
+		if cand != nil {
+			cand.mu.Lock()
+			live := cand.host != nil
+			cand.mu.Unlock()
+			if live {
+				http.Error(w, "room already has a live host", http.StatusConflict)
+				return
+			}
+			sess = cand
+		}
 	}
 
 	// Global session cap, checked before accepting a NEW session (resumes
@@ -198,7 +260,9 @@ func (s *Server) serveHost(w http.ResponseWriter, r *http.Request) {
 	go keepalive(conn)
 
 	if sess == nil {
-		id = newSessionID()
+		if id == "" {
+			id = newSessionID()
+		}
 		sess = &session{host: conn, guests: make(map[*websocket.Conn]string), pending: make(map[string]*pendingGuest), resumeToken: newSessionID()}
 		s.mu.Lock()
 		s.sessions[id] = sess

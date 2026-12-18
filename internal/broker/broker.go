@@ -41,6 +41,29 @@ type Broker struct {
 	// OnBoardChange fires with the full card list after every board
 	// mutation. The serializer (issue #18) subscribes.
 	OnBoardChange func(cards []board.Card)
+
+	// OnReact fires for each accepted guest emoji reaction, so the host
+	// terminal can show it too (guests render it in the browser).
+	OnReact func(author, emoji string)
+
+	// OnControlSubmit fires when the guest holding control asks to submit
+	// the Composer prompt. The host daemon performs the submit through its
+	// signing chokepoint; the broker itself never reaches the PTY.
+	OnControlSubmit func(author string)
+
+	// OnControlKeys fires with raw terminal input (keys and xterm mouse
+	// reports) from the guest holding control. The host daemon runs the
+	// guard on any Enter, then injects through its signing chokepoint.
+	OnControlKeys func(author, data string)
+	// OnControlDesktop receives one desktop input event (JSON, see
+	// internal/desktop) from the guest holding control. Only sent when
+	// Desktop is on.
+	OnControlDesktop func(author, event string)
+	// Desktop advertises desktop control: the control message names the
+	// host's own tab so the holder knows which screen share to drive.
+	Desktop bool
+
+	ctl control
 }
 
 func (b *Broker) changed() {
@@ -60,7 +83,7 @@ func New(link *hostlink.Link) *Broker {
 		link:      link,
 		HostToken: base64.RawURLEncoding.EncodeToString(tok),
 	}
-	link.OnGuestJoin = func(string) { b.sendSnapshot(); b.sendBoard() }
+	link.OnGuestJoin = func(string) { b.sendSnapshot(); b.sendBoard(); b.sendControl() }
 	return b
 }
 
@@ -86,6 +109,8 @@ type guestMsg struct {
 	Text     string `json:"text"`
 	ToIndex  int    `json:"toIndex"`
 	Token    string `json:"token"`
+	// Voice signaling (WebRTC): target tab ID, or "*" for every tab.
+	To string `json:"to"`
 }
 
 func (b *Broker) handle(frame []byte) {
@@ -150,6 +175,58 @@ func (b *Broker) handle(frame []byte) {
 			return
 		}
 		_ = b.link.WriteControl(map[string]any{"type": "react", "author": msg.Author, "emoji": msg.Emoji})
+		if b.OnReact != nil {
+			b.OnReact(msg.Author, msg.Emoji)
+		}
+	case "hello":
+		// Control commitment: Token carries SHA-256(tab secret), hex.
+		// Text may carry the host capability, marking the host's own tab
+		// (its screen share is the desktop a controller drives).
+		host := msg.Text != "" && b.isHost(msg.Text)
+		if !b.hello(msg.Token, msg.Author, host) {
+			b.Dropped.Add(1)
+		} else if host && b.Desktop {
+			b.sendControl() // tell everyone which screen share is the desktop
+		}
+	case "submit":
+		// Only the tab the host granted control can submit, by
+		// presenting the preimage of its hello commitment.
+		who, ok := b.controlSubmit(msg.Token)
+		if !ok || b.OnControlSubmit == nil {
+			b.Dropped.Add(1)
+			return
+		}
+		b.OnControlSubmit(who)
+	case "keys":
+		// Remote keyboard/mouse from the guest holding control. Same
+		// proof as submit: the tab's secret must open the granted
+		// commitment. 4 KiB caps one paste-sized burst.
+		who, ok := b.controlSubmit(msg.Token)
+		if !ok || msg.Text == "" || len(msg.Text) > 4<<10 || b.OnControlKeys == nil {
+			b.Dropped.Add(1)
+			return
+		}
+		b.OnControlKeys(who, msg.Text)
+	case "desk":
+		// Desktop mouse/keyboard event from the guest holding control.
+		who, ok := b.controlSubmit(msg.Token)
+		if !ok || !b.Desktop || msg.Text == "" || len(msg.Text) > 512 || b.OnControlDesktop == nil {
+			b.Dropped.Add(1)
+			return
+		}
+		b.OnControlDesktop(who, msg.Text)
+	case "rtc":
+		// Voice signaling (SDP/ICE) between browser tabs. Guests can't
+		// reach each other, so the host forwards it. The sender proves its
+		// tab with the secret (never forwarded); receivers get only the
+		// public tab ID and the name registered with it, so no guest can
+		// speak as another. Media itself flows peer to peer (DTLS-SRTP).
+		from, ok := b.tabOf(msg.Token)
+		if !ok || len(msg.Text) > 16<<10 || (msg.To != "*" && !validTabID(msg.To)) {
+			b.Dropped.Add(1)
+			return
+		}
+		_ = b.link.WriteControl(map[string]any{"type": "rtc", "from": from.id, "author": from.author, "to": msg.To, "signal": msg.Text})
 	case "board-add":
 		// Cards capped at 2 KiB of text and 200 cards total.
 		if len(msg.Text) > 2<<10 || len(b.Board.Cards()) >= 200 {

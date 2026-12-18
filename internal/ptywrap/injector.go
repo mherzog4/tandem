@@ -18,7 +18,7 @@ type Injector struct {
 }
 
 func NewInjector(v *signer.Verifier) *Injector {
-	return &Injector{verifier: v, ch: make(chan signer.SignedText, 8)}
+	return &Injector{verifier: v, ch: make(chan signer.SignedText, 256)} // remote typing bursts
 }
 
 // Submit queues a signed submission for verification and injection.

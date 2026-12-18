@@ -20,15 +20,20 @@ import (
 	"github.com/mherzog4/tandem/internal/adapter"
 	"github.com/mherzog4/tandem/internal/board"
 	"github.com/mherzog4/tandem/internal/broker"
+	"github.com/mherzog4/tandem/internal/desktop"
 	"github.com/mherzog4/tandem/internal/domainfile"
+	"github.com/mherzog4/tandem/internal/e2e"
 	"github.com/mherzog4/tandem/internal/extract"
+	"github.com/mherzog4/tandem/internal/guard"
 	"github.com/mherzog4/tandem/internal/hostlink"
 	"github.com/mherzog4/tandem/internal/mirror"
 	"github.com/mherzog4/tandem/internal/ptywrap"
 	"github.com/mherzog4/tandem/internal/recap"
 	"github.com/mherzog4/tandem/internal/record"
 	"github.com/mherzog4/tandem/internal/redact"
+	"github.com/mherzog4/tandem/internal/room"
 	"github.com/mherzog4/tandem/internal/signer"
+	"github.com/mherzog4/tandem/internal/trigger"
 
 	"golang.org/x/term"
 )
@@ -47,6 +52,7 @@ var defaultRelay = "wss://tandem-relay-production.up.railway.app"
 func main() { os.Exit(run()) }
 
 func run() int {
+	var desk *desktop.Driver // set by --desktop-control
 	relayURL := flag.String("relay", "", "relay base URL (ws:// or wss://); overrides TANDEM_RELAY and the built-in default")
 	noShare := flag.Bool("no-share", false, "run the agent locally with no relay/session (unshared)")
 	noWait := flag.Bool("no-wait", false, "launch the agent immediately instead of pausing to share the link first")
@@ -55,6 +61,9 @@ func run() int {
 	allow := flag.String("allow", "", "comma-separated guest emails allowed to join (FR22; claimed, not verified)")
 	approve := flag.Bool("approve", false, "hold each guest in a waiting room until you admit them with Ctrl-G (link-leak defense)")
 	recordIntent := flag.Bool("record", false, "declare the session recorded; guests must acknowledge before viewing (FR24)")
+	strict := flag.Bool("strict-control", false, "halt every guest submit (Enter, approval keys, ▶ run) for you to confirm, instead of only the ones the guard flags")
+	deskCtl := flag.Bool("desktop-control", false, "let the guest you pass control to drive this machine's real mouse and keyboard through your screen share (macOS: needs Accessibility; Linux: xdotool)")
+	roomName := flag.String("room", "", "host a stable room link (saved in ~/.tandem/rooms) instead of a new link each session")
 	showVersion := flag.Bool("version", false, "print version")
 	flag.Parse()
 	if *showVersion {
@@ -82,6 +91,11 @@ func run() int {
 	if argv[0] == "doctor" {
 		return doctor(relay)
 	}
+	// `tandem room NAME [rotate]` prints (or replaces) a stable link to
+	// paste into Slack or a calendar invite, without starting a session.
+	if argv[0] == "room" {
+		return roomCmd(relay, argv[1:])
+	}
 
 	if *noShare {
 		relay = ""
@@ -89,11 +103,28 @@ func run() int {
 
 	agentKind := adapter.Detect(argv)
 	opts := ptywrap.Options{}
+	// sessionEnded runs the session-ended triggers after the agent exits
+	// (shared sessions only); it blocks until they finish or time out.
+	sessionEnded := func() {}
 	if relay != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		link, err := hostlink.Connect(ctx, relay)
+		var link *hostlink.Link
+		var err error
+		if *roomName != "" {
+			var rm room.Room
+			if rm, err = room.Load(*roomName); err == nil {
+				key, _ := e2e.DecodeKey(rm.Key) // validated by room.Load
+				link, err = hostlink.ConnectRoom(ctx, relay, rm.Claim, key)
+			}
+		} else {
+			link, err = hostlink.Connect(ctx, relay)
+		}
 		cancel()
 		if err != nil {
+			if *roomName != "" && strings.Contains(err.Error(), "409") {
+				fmt.Fprintf(os.Stderr, "tandem: room %q is already live in another terminal\n", *roomName)
+				return 1
+			}
 			fmt.Fprintf(os.Stderr, "tandem: could not reach the relay at %s\n", relay)
 			fmt.Fprintf(os.Stderr, "        (%v)\n", err)
 			fmt.Fprintln(os.Stderr, "        Set a different one with --relay wss://… or TANDEM_RELAY,")
@@ -102,12 +133,23 @@ func run() int {
 		}
 		defer func() { _ = link.Close() }()
 		b := broker.New(link)
+		b.Desktop = *deskCtl
+		if *deskCtl {
+			d, err := desktop.Start()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "tandem: --desktop-control: %v\n", err)
+				return 1
+			}
+			desk = d
+			defer desk.Close()
+			fmt.Fprintln(os.Stderr, "tandem: desktop control ON: the guest you pass control to (Ctrl-]) drives your real mouse and keyboard through your screen share")
+		}
 		go b.Run()
 		mirrorOn := !*noMirror
 		fmt.Fprintf(os.Stderr, "tandem: session live — share %s\n", link.JoinURL)
 		fmt.Fprintf(os.Stderr, "tandem: your host link (confirm powers, keep private) %s&h=%s\n", link.JoinURL, b.HostToken)
 		if mirrorOn {
-			fmt.Fprintln(os.Stderr, "tandem: Enter submits your terminal as usual · Ctrl-\\ shutter · Ctrl-^ re-copy join link")
+			fmt.Fprintln(os.Stderr, "tandem: Enter submits your terminal as usual · Ctrl-] pass control · Ctrl-\\ shutter · Ctrl-^ re-copy join link")
 		} else {
 			fmt.Fprintln(os.Stderr, "tandem: Ctrl-\\ shutter · Ctrl-] submit composer · Ctrl-^ re-copy join link")
 		}
@@ -361,6 +403,9 @@ func run() int {
 			if shuttered {
 				state = "⏸ SHARING PAUSED"
 			}
+			if who := b.ControlHolder(); who != "" {
+				state += " · 🎮 " + titleSafe(who) + " has control"
+			}
 			guests := ""
 			switch {
 			case guestN == 1:
@@ -371,6 +416,48 @@ func run() int {
 			fmt.Fprintf(os.Stdout, "\033]0;tandem %s%s\007", state, guests)
 		}
 		link.OnGuestChange = func(n int) { guestN = n; setTitle() }
+
+		// Triggers: host-installed scripts on session events. Guest
+		// names are untrusted input; scripts receive them as plain env
+		// values and must not eval them.
+		trigDir := trigger.Dir()
+		if n := len(trigger.Scripts(trigDir, trigger.SessionStarted)) + len(trigger.Scripts(trigDir, trigger.GuestJoined)) +
+			len(trigger.Scripts(trigDir, trigger.GuestLeft)) + len(trigger.Scripts(trigDir, trigger.SessionEnded)); n > 0 {
+			fmt.Fprintf(os.Stderr, "tandem: %d trigger script(s) active from %s\n", n, trigDir)
+		}
+		link.OnPresence = func(event, name string) {
+			ev := trigger.GuestJoined
+			if event == "leave" {
+				ev = trigger.GuestLeft
+				if b.DropGuest(name) && desk != nil {
+					desk.ReleaseAll() // a leaving controller hands control back
+				}
+				setTitle()
+			}
+			trigger.Run(trigDir, ev, map[string]string{"AGENT": argv[0], "GUEST_NAME": name})
+		}
+		// started is replaced with the real session-started run at launch;
+		// ended waits on it so the events always fire in order, even when
+		// the agent exits before the start scripts finish.
+		noStart := make(chan struct{})
+		close(noStart)
+		var started <-chan struct{} = noStart
+		sessionEnded = func() {
+			<-started
+			<-trigger.Run(trigDir, trigger.SessionEnded, map[string]string{"AGENT": argv[0]})
+		}
+		startSession := func() {
+			started = trigger.Run(trigDir, trigger.SessionStarted, map[string]string{"AGENT": argv[0]})
+		}
+
+		// Guest reactions flash in the host's title bar for a few seconds,
+		// so the engineer sees them without looking away from the agent.
+		b.OnReact = func(author, emoji string) {
+			titleMu.Lock()
+			fmt.Fprintf(os.Stdout, "\033]0;tandem %s %s\007", titleSafe(emoji), titleSafe(author))
+			titleMu.Unlock()
+			time.AfterFunc(3*time.Second, setTitle)
+		}
 
 		// Privacy shutter (FR4) on Ctrl-\. Intercepted bytes are
 		// swallowed before the child, so the wrapped TUI never sees
@@ -391,6 +478,174 @@ func run() int {
 		}
 		if !mirrorOn {
 			opts.Intercepts[0x1D] = submitComposerFallback // Ctrl-] : RUN the composed prompt
+		} else {
+			// Ctrl-] : pass control to the next guest, then back to you.
+			opts.Intercepts[0x1D] = func() {
+				b.CycleControl()
+				if desk != nil {
+					desk.ReleaseAll() // a drag in progress ends with the hand-off
+				}
+				fmt.Fprint(os.Stdout, "\a")
+				setTitle()
+			}
+		}
+
+		// A guest holding control may submit the shared prompt. The submit
+		// runs here, on the host, through the same signed path as the
+		// host's own Enter.
+		//
+		// The guard checks every guest-originated submit first and halts
+		// dangerous ones. A halt drops only the Enter: the text stays in
+		// the input line, so the host can read it and press Enter
+		// themselves. The host's own Enter is never blocked.
+		gd := guard.New()
+		if gd.HasLLM() {
+			fmt.Fprintln(os.Stderr, "tandem: prompt guard on (rules + LLM classifier) for guest submits")
+		} else {
+			fmt.Fprintln(os.Stderr, "tandem: prompt guard on (rules) for guest submits; set ANTHROPIC_API_KEY to add the LLM classifier")
+		}
+		// check is the one gate for every guest-originated submit. With
+		// --strict-control it halts all of them: a classifier is a
+		// denylist and can be dodged, the host's own Enter can't.
+		check := func(text string) guard.Verdict {
+			if *strict {
+				return guard.Verdict{Danger: true, Reason: "strict control: confirm it yourself"}
+			}
+			return gd.Check(context.Background(), text)
+		}
+		if *strict {
+			fmt.Fprintln(os.Stderr, "tandem: --strict-control: every guest submit waits for your Enter")
+		}
+		halt := func(who string, v guard.Verdict) {
+			fmt.Fprint(os.Stdout, "\a")
+			titleMu.Lock()
+			fmt.Fprintf(os.Stdout, "\033]0;tandem ⛔ halted %s: %s (press Enter yourself to run it)\007", titleSafe(who), titleSafe(v.Reason))
+			titleMu.Unlock()
+			time.AfterFunc(6*time.Second, setTitle)
+			_ = link.WriteControl(map[string]any{"type": "halted", "author": who, "reason": v.Reason})
+		}
+		b.OnControlSubmit = func(who string) {
+			text := b.Doc.Text()
+			if text == "" {
+				return
+			}
+			// Off the broker goroutine: the LLM layer can take seconds.
+			go func() {
+				if v := check(text); v.Danger {
+					halt(who, v)
+					return
+				}
+				if b.Doc.Text() != text {
+					return // edited while being checked; the guest can retry
+				}
+				if !mirrorOn {
+					submitComposerFallback()
+					return
+				}
+				if mir == nil || !mir.InSync(text) {
+					return // still typing into the prompt; the guest can retry
+				}
+				injector.Submit(sign.SignRaw("\r"))
+				flushMirroredSubmit()
+				titleMu.Lock()
+				fmt.Fprintf(os.Stdout, "\033]0;tandem ▶ %s ran the prompt\007", titleSafe(who))
+				titleMu.Unlock()
+				time.AfterFunc(3*time.Second, setTitle)
+			}()
+		}
+
+		// Full remote control of the terminal: keys and xterm mouse
+		// reports from the guest holding control, injected in order
+		// through the signing chokepoint. Each submit key passes the
+		// guard first: Enter always, and while an approval prompt is on
+		// screen also the menu keys that answer it without Enter.
+		type keyBurst struct{ who, data string }
+		keysCh := make(chan keyBurst, 256)
+		b.OnControlKeys = func(who, data string) {
+			select {
+			case keysCh <- keyBurst{who, data}:
+			default: // ponytail: drop on overflow; a 256-burst backlog means the agent is stuck anyway
+			}
+		}
+		// promptMark is the output position of the last answer (a host
+		// keystroke or a delivered guest submit key). Only output after
+		// it can hold a still-open approval prompt.
+		var promptMark atomic.Int64
+		go func() {
+			var line guard.LineBuf
+			inject := func(s string) {
+				if s != "" {
+					injector.Submit(sign.SignRaw(s))
+					line.Feed(s)
+				}
+			}
+			for kb := range keysCh {
+				approval := guard.PromptTail(guard.Screen(link.TailSince(promptMark.Load(), 4096)), 12)
+				data := kb.data
+				for data != "" {
+					i := submitKeyIndex(data, approval != "")
+					if i < 0 {
+						inject(data)
+						break
+					}
+					inject(data[:i])
+					gate := line.String() + "\n" + approval
+					if mirrorOn {
+						gate = b.Doc.Text() + "\n" + gate
+					}
+					if v := check(gate); v.Danger {
+						halt(kb.who, v)
+						break // drop the submit key and the rest of this burst
+					}
+					key := data[i : i+1]
+					injector.Submit(sign.SignRaw(key))
+					promptMark.Store(link.Mark())
+					approval = "" // answered; anything new arrives in a later burst
+					if key == "\r" || key == "\n" {
+						line.Reset()
+						if mirrorOn {
+							flushMirroredSubmit()
+						}
+					}
+					data = data[i+1:]
+				}
+			}
+		}()
+
+		// Desktop control (--desktop-control): the guest holding control
+		// drives this machine's real mouse and keyboard through the host's
+		// screen-share tile. Events go through the same broker secret
+		// check; each Enter passes the guard with the line typed since
+		// the last one. ponytail: the guard sees only typed text on the
+		// desktop, not what a click lands on; --strict-control covers keys.
+		if desk != nil {
+			type deskEv struct{ who, raw string }
+			deskCh := make(chan deskEv, 1024)
+			b.OnControlDesktop = func(who, raw string) {
+				select {
+				case deskCh <- deskEv{who, raw}:
+				default: // ponytail: drop on overflow, like keys
+				}
+			}
+			go func() {
+				var line guard.LineBuf
+				for de := range deskCh {
+					e, err := desktop.Parse(de.raw)
+					if err != nil {
+						continue
+					}
+					if e.IsEnter() {
+						if v := check(line.String()); v.Danger {
+							halt(de.who, v)
+							continue
+						}
+						line.Reset()
+					} else if t := e.Text(); t != "" {
+						line.Feed(t)
+					}
+					_ = desk.Send(e)
+				}
+			}()
 		}
 
 		// Ctrl-G admits the next waiting guest (only bound in --approve
@@ -449,14 +704,120 @@ func run() int {
 			b.OnChange = mir.Update
 			mir.Update(b.Doc.Text()) // reflect anything composed during the wait
 		}
+		// Any host keystroke answers (or takes over) an on-screen prompt.
+		prevHost := opts.OnHostInput
+		opts.OnHostInput = func(p []byte) {
+			promptMark.Store(link.Mark())
+			if prevHost != nil {
+				prevHost(p)
+			}
+		}
+
+		// Warn the host (never block: their Enter is the human gate) when
+		// the guests' prompt starts to match a danger rule.
+		var riskMu sync.Mutex
+		lastRisk := ""
+		prevChange := b.OnChange
+		b.OnChange = func(text string) {
+			if prevChange != nil {
+				prevChange(text)
+			}
+			v := guard.Rules(text)
+			riskMu.Lock()
+			fresh := v.Reason != lastRisk
+			lastRisk = v.Reason
+			riskMu.Unlock()
+			if fresh && v.Danger {
+				fmt.Fprint(os.Stdout, "\a")
+				titleMu.Lock()
+				fmt.Fprintf(os.Stdout, "\033]0;tandem ⚠ risky prompt: %s\007", titleSafe(v.Reason))
+				titleMu.Unlock()
+				time.AfterFunc(5*time.Second, setTitle)
+			}
+		}
+		startSession()
 	}
 
 	code, err := ptywrap.Run(argv, opts)
+	sessionEnded()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "tandem:", err)
 		return 1
 	}
 	return code
+}
+
+// roomCmd prints a room's stable join link, creating the room on first
+// use; "rotate" replaces its secrets so every old link stops working.
+func roomCmd(relay string, args []string) int {
+	if len(args) == 0 || len(args) > 2 || (len(args) == 2 && args[1] != "rotate") {
+		fmt.Fprintln(os.Stderr, "usage: tandem room NAME [rotate]")
+		return 2
+	}
+	load := room.Load
+	if len(args) == 2 {
+		load = room.Rotate
+	}
+	rm, err := load(args[0])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "tandem:", err)
+		return 1
+	}
+	fmt.Println(roomLink(relay, rm))
+	fmt.Fprintf(os.Stderr, "tandem: start it with: tandem --room %s <agent>\n", args[0])
+	fmt.Fprintln(os.Stderr, "tandem: anyone with this link can join every session in the room; consider --approve")
+	return 0
+}
+
+// roomLink builds the guest link without contacting the relay.
+// ponytail: assumes the relay's public base URL is its ws URL with an
+// http(s) scheme (true for the hosted relay and Railway deploys).
+func roomLink(relay string, rm room.Room) string {
+	base := strings.TrimSuffix(relay, "/")
+	base = strings.Replace(base, "wss://", "https://", 1)
+	base = strings.Replace(base, "ws://", "http://", 1)
+	return base + "/s/" + room.ID(rm.Claim) + "#" + e2e.FragmentParam + "=" + rm.Key
+}
+
+// titleSafe strips control characters and caps length so guest-supplied
+// text can't end the OSC title sequence early and inject escapes into
+// the host's terminal.
+func titleSafe(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || (r >= 0x7f && r < 0xa0) {
+			return -1
+		}
+		return r
+	}, s)
+	if r := []rune(s); len(r) > 64 {
+		s = string(r[:64])
+	}
+	return s
+}
+
+// submitKeys are the bytes that can run a line in a shell or agent TUI:
+// Enter (CR), Ctrl-J (LF), Ctrl-O (bash operate-and-get-next), and
+// Ctrl-X (prefix of edit-and-execute-command).
+const submitKeys = "\r\n\x0f\x18"
+
+// submitKeyIndex returns the index of the first byte in data that could
+// submit something: any of submitKeys, and while an approval prompt is on
+// screen also the keys that pick an answer (1-3, y, a). Well-formed
+// escape sequences (arrows, mouse reports) are skipped so their bytes
+// never count; guard.EscLen never skips a control byte, so a submit key
+// can't hide inside a fake sequence.
+func submitKeyIndex(data string, approval bool) int {
+	for i := 0; i < len(data); i++ {
+		c := data[i]
+		if c == 0x1b {
+			i += guard.EscLen(data[i:]) - 1
+			continue
+		}
+		if strings.IndexByte(submitKeys, c) >= 0 || (approval && strings.IndexByte("123yYaA", c) >= 0) {
+			return i
+		}
+	}
+	return -1
 }
 
 func containsSubmitKey(p []byte) bool {

@@ -430,3 +430,15 @@ func TestRateLimitGate(t *testing.T) {
 		t.Fatal("rate-limit gate never returned 429")
 	}
 }
+
+func TestParseICE(t *testing.T) {
+	turn := `[{"urls":"turn:turn.example:3478","username":"u","credential":"c"}]`
+	if got := string(parseICE(turn)); got != turn {
+		t.Fatalf("valid list replaced: %s", got)
+	}
+	for _, bad := range []string{"", "{}", "[]", "not json"} {
+		if got := string(parseICE(bad)); got != string(defaultICE) {
+			t.Fatalf("%q -> %s, want default", bad, got)
+		}
+	}
+}

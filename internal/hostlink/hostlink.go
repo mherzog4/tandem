@@ -36,9 +36,10 @@ const ScrollbackMax = 2 << 20
 const outboundBuf = 1024
 
 type Link struct {
-	relayURL string
-	cipher   *e2e.Cipher
-	JoinURL  string // includes #k=<session key> for guests
+	relayURL  string
+	roomClaim string // non-empty when hosting a stable room
+	cipher    *e2e.Cipher
+	JoinURL   string // includes #k=<session key> for guests
 
 	sessionID   string
 	resumeToken string
@@ -69,8 +70,13 @@ type Link struct {
 	// guest joins or leaves. The host CLI uses it for title-bar presence.
 	OnGuestChange func(count int)
 
+	// OnPresence, if set, fires with "join" or "leave" and the guest's
+	// display name after the count updates. The host CLI runs triggers.
+	OnPresence func(event, name string)
+
 	mu          sync.Mutex
 	scrollback  []byte
+	written     int64 // total bytes ever recorded; positions for Mark/TailSince
 	shuttered   bool
 	allowEmails []string
 	recording   bool
@@ -97,18 +103,29 @@ func (l *Link) bumpGuests(delta int) {
 // hello, and mints a fresh session key (a new key every session is the
 // rotation policy). relayURL is the ws:// or wss:// base.
 func Connect(ctx context.Context, relayURL string) (*Link, error) {
-	key := e2e.NewKey()
+	return connect(ctx, relayURL, e2e.NewKey(), "")
+}
+
+// ConnectRoom hosts a stable room (internal/room): the relay places the
+// session at the ID derived from claim, and key is the room's saved
+// session key, so the join link is the same every time.
+func ConnectRoom(ctx context.Context, relayURL, claim string, key []byte) (*Link, error) {
+	return connect(ctx, relayURL, key, claim)
+}
+
+func connect(ctx context.Context, relayURL string, key []byte, claim string) (*Link, error) {
 	cipher, err := e2e.NewCipher(key)
 	if err != nil {
 		return nil, err
 	}
 	l := &Link{
-		relayURL: relayURL,
-		cipher:   cipher,
-		Incoming: make(chan []byte, 64),
-		outbound: make(chan []byte, outboundBuf),
-		plainOut: make(chan []byte, 8),
-		done:     make(chan struct{}),
+		relayURL:  relayURL,
+		roomClaim: claim,
+		cipher:    cipher,
+		Incoming:  make(chan []byte, 64),
+		outbound:  make(chan []byte, outboundBuf),
+		plainOut:  make(chan []byte, 8),
+		done:      make(chan struct{}),
 	}
 	conn, err := l.dial(ctx, false)
 	if err != nil {
@@ -125,6 +142,8 @@ func (l *Link) dial(ctx context.Context, resume bool) (*websocket.Conn, error) {
 	url := l.relayURL + "/ws/host"
 	if resume {
 		url += "?resume=" + l.sessionID + "&token=" + l.resumeToken
+	} else if l.roomClaim != "" {
+		url += "?room=" + l.roomClaim // base64url: no escaping needed
 	}
 	conn, _, err := websocket.Dial(ctx, url, nil)
 	if err != nil {
@@ -261,6 +280,9 @@ func (l *Link) readLoop(conn *websocket.Conn, done chan struct{}) {
 			if p.Type == "presence" && p.Event == "leave" {
 				l.bumpGuests(-1)
 			}
+			if p.Type == "presence" && l.OnPresence != nil {
+				l.OnPresence(p.Event, p.Name)
+			}
 			continue
 		}
 		plain, err := l.cipher.Open(data)
@@ -286,6 +308,33 @@ func (l *Link) readLoop(conn *websocket.Conn, done chan struct{}) {
 	}
 }
 
+// Mark returns the current output position, for TailSince.
+func (l *Link) Mark() int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.written
+}
+
+// TailSince returns a copy of the output recorded after mark, at most the
+// last n bytes: exactly what guests saw (redacted, nothing from behind
+// the shutter). The guard reads it to spot a still-open approval prompt;
+// marking at each answer keeps an old, answered prompt from counting.
+func (l *Link) TailSince(mark int64, n int) []byte {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	k := l.written - mark
+	if k > int64(len(l.scrollback)) {
+		k = int64(len(l.scrollback))
+	}
+	if k > int64(n) {
+		k = int64(n)
+	}
+	if k <= 0 {
+		return nil
+	}
+	return append([]byte(nil), l.scrollback[int64(len(l.scrollback))-k:]...)
+}
+
 // Write records PTY output in the scrollback and queues one sealed
 // frame. It never fails and never blocks on the network, so the PTY
 // tee keeps flowing during relay outages (NFR3). Satisfies io.Writer.
@@ -300,6 +349,7 @@ func (l *Link) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	l.scrollback = append(l.scrollback, p...)
+	l.written += int64(len(p))
 	if over := len(l.scrollback) - ScrollbackMax; over > 0 {
 		l.scrollback = l.scrollback[over:]
 	}
