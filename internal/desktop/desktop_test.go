@@ -77,7 +77,9 @@ func TestXdotoolLines(t *testing.T) {
 	cases := map[string]Event{
 		"mousemove 959 539 mousedown 3": {T: "down", X: 0.5, Y: 0.5, Button: 2},
 		"click --repeat 3 5":            {T: "wheel", DY: 100},
-		"keydown shift+ctrl+t":          {T: "key", Code: "KeyT", Down: true, Ctrl: true, Shift: true},
+		"key shift+ctrl+t":              {T: "key", Code: "KeyT", Down: true, Ctrl: true, Shift: true},
+		"keyup t":                       {T: "key", Code: "KeyT", Ctrl: true}, // never releases (or holds) ctrl
+		"keydown t":                     {T: "key", Code: "KeyT", Down: true},
 		"keyup Return":                  {T: "key", Code: "Enter"},
 	}
 	for want, e := range cases {
@@ -102,7 +104,8 @@ func TestHelperProtocolAndRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = d.Send(Event{T: "down", X: 0.25, Y: 0.75, Button: 0})
-	d.Close() // releases the held left button, then stops the helper
+	_ = d.Send(Event{T: "key", Code: "KeyA", Down: true})
+	d.Close() // releases the held button and key, then stops the helper
 
 	var lines []string
 	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
@@ -113,12 +116,30 @@ func TestHelperProtocolAndRelease(t *testing.T) {
 				lines = append(lines, sc.Text())
 			}
 			f.Close()
-			if len(lines) >= 2 {
+			if len(lines) >= 4 {
 				break
 			}
 		}
 	}
-	if len(lines) != 2 || !strings.Contains(lines[0], `"t":"down"`) || !strings.Contains(lines[1], `"t":"up"`) || !strings.Contains(lines[1], `"x":0.25`) {
+	if len(lines) != 4 || !strings.Contains(lines[0], `"t":"down"`) || !strings.Contains(lines[2], `"t":"up"`) || !strings.Contains(lines[2], `"x":0.25`) ||
+		!strings.Contains(lines[3], `"code":"KeyA","down":false`) {
 		t.Fatalf("helper got %q", lines)
+	}
+}
+
+// TestRunsLine: only keys that run the line clear the guard's buffer, so
+// "rm -r" Ctrl-X "f /" Enter is checked as one line.
+func TestRunsLine(t *testing.T) {
+	runs := []Event{{T: "key", Code: "Enter", Down: true}, {T: "key", Code: "KeyJ", Down: true, Ctrl: true}, {T: "key", Code: "KeyM", Down: true, Ctrl: true}}
+	keeps := []Event{{T: "key", Code: "KeyX", Down: true, Ctrl: true}, {T: "key", Code: "Tab", Down: true, Shift: true}, {T: "key", Code: "KeyO", Down: true, Ctrl: true}}
+	for _, e := range runs {
+		if !e.RunsLine() {
+			t.Errorf("should run the line: %+v", e)
+		}
+	}
+	for _, e := range keeps {
+		if e.RunsLine() || !e.IsSubmit() {
+			t.Errorf("should be checked but keep the line: %+v", e)
+		}
 	}
 }

@@ -664,7 +664,12 @@ func run() int {
 							halt(de.who, v)
 							continue
 						}
-						line.Reset()
+						// Clear only on keys that run the line. A prefix or
+						// mode key (Ctrl-X, Shift-Tab) keeps it, so a command
+						// can't be split into pieces checked one by one.
+						if e.RunsLine() {
+							line.Reset()
+						}
 					case e.Text() != "":
 						line.Feed(e.Text())
 					}

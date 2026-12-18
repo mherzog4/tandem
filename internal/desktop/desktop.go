@@ -141,6 +141,12 @@ func (e Event) IsSubmit() bool {
 	return false
 }
 
+// RunsLine reports a key that runs the current line, after which the
+// shell's input line is empty: Return, Ctrl-J, Ctrl-M.
+func (e Event) RunsLine() bool {
+	return e.T == "key" && e.Down && (e.Code == "Enter" || (e.Ctrl && (e.Code == "KeyJ" || e.Code == "KeyM")))
+}
+
 // IsPaste reports a paste shortcut (Ctrl-V or Cmd-V).
 func (e Event) IsPaste() bool {
 	return e.T == "key" && e.Down && e.Code == "KeyV" && (e.Ctrl || e.Meta)
@@ -158,18 +164,19 @@ var macScript string
 
 // Driver feeds events to the OS helper.
 type Driver struct {
-	mu      sync.Mutex
-	w       io.WriteCloser
-	cmd     *exec.Cmd
-	format  func(Event) string
-	pressed map[int]bool
-	x, y    float64
-	tmp     string
+	mu       sync.Mutex
+	w        io.WriteCloser
+	cmd      *exec.Cmd
+	format   func(Event) string
+	pressed  map[int]bool    // mouse buttons held down
+	keysDown map[string]bool // plain keys held down (DOM code)
+	x, y     float64
+	tmp      string
 }
 
 // Start launches the helper for this OS.
 func Start() (*Driver, error) {
-	d := &Driver{pressed: map[int]bool{}}
+	d := &Driver{pressed: map[int]bool{}, keysDown: map[string]bool{}}
 	switch helper := os.Getenv("TANDEM_DESKTOP_HELPER"); {
 	case helper != "":
 		d.cmd = exec.Command(helper)
@@ -228,6 +235,12 @@ func (d *Driver) Send(e Event) error {
 		d.pressed[e.Button] = true
 	case "up":
 		delete(d.pressed, e.Button)
+	case "key":
+		if e.Down && !e.Ctrl && !e.Alt && !e.Meta {
+			d.keysDown[e.Code] = true
+		} else if !e.Down {
+			delete(d.keysDown, e.Code)
+		}
 	}
 	line := d.format(e)
 	if line == "" {
@@ -246,9 +259,16 @@ func (d *Driver) ReleaseAll() {
 		held = append(held, b)
 	}
 	x, y := d.x, d.y
+	keys := make([]string, 0, len(d.keysDown))
+	for k := range d.keysDown {
+		keys = append(keys, k)
+	}
 	d.mu.Unlock()
 	for _, b := range held {
 		_ = d.Send(Event{T: "up", Button: b, X: x, Y: y})
+	}
+	for _, k := range keys {
+		_ = d.Send(Event{T: "key", Code: k})
 	}
 }
 
@@ -287,6 +307,10 @@ func xdotoolLine(e Event, w, h int) string {
 		return fmt.Sprintf("click --repeat %d %d", n, b)
 	case "key":
 		sym := keys[e.Code].x11
+		chord := e.Ctrl || e.Alt || e.Meta || (e.Shift && e.Down)
+		if !e.Down {
+			return "keyup " + sym // never a modifier: those are only pressed inside a chord
+		}
 		for _, m := range []struct {
 			on   bool
 			name string
@@ -295,10 +319,12 @@ func xdotoolLine(e Event, w, h int) string {
 				sym = m.name + "+" + sym
 			}
 		}
-		if e.Down {
-			return "keydown " + sym
+		if chord {
+			// Press and release modifiers with the key in one step, so
+			// no modifier stays held for later events to inherit.
+			return "key " + sym
 		}
-		return "keyup " + sym
+		return "keydown " + sym
 	}
 	return ""
 }
