@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/mherzog4/tandem/internal/model"
@@ -22,13 +23,15 @@ const (
 	stateFile = "state.json"
 	ownerFile = "owner.token"
 	pidFile   = "serve.pid"
+	lockFile  = "serve.lock"
 )
 
 // Store holds the in-memory snapshot and serializes writes.
 type Store struct {
-	dir string
-	mu  sync.Mutex
-	st  model.State
+	dir  string
+	mu   sync.Mutex
+	st   model.State
+	lock *os.File
 }
 
 // Dir is the data directory: $TANDEM_DATA_DIR, else ~/.tandem/data.
@@ -60,13 +63,18 @@ func Open(dir string) (s *Store, ownerToken string, err error) {
 		return nil, "", err
 	}
 	s = &Store{dir: dir}
+	if err := s.acquireLock(); err != nil {
+		return nil, "", err
+	}
 	path := filepath.Join(dir, stateFile)
 	b, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
+		s.Close()
 		return nil, "", err
 	}
 	if err == nil {
 		if err := json.Unmarshal(b, &s.st); err != nil {
+			s.Close()
 			return nil, "", errors.New("state file is corrupt: " + path)
 		}
 		if s.st.Version == 0 {
@@ -77,9 +85,33 @@ func Open(dir string) (s *Store, ownerToken string, err error) {
 	}
 	tok, err := s.bootstrap()
 	if err != nil {
+		s.Close()
 		return nil, "", err
 	}
 	return s, tok, nil
+}
+
+func (s *Store) acquireLock() error {
+	f, err := os.OpenFile(filepath.Join(s.dir, lockFile), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		return errors.New("data directory is already in use by another tandem serve")
+	}
+	s.lock = f
+	return nil
+}
+
+// Close releases the data-directory lock.
+func (s *Store) Close() {
+	if s == nil || s.lock == nil {
+		return
+	}
+	_ = syscall.Flock(int(s.lock.Fd()), syscall.LOCK_UN)
+	_ = s.lock.Close()
+	s.lock = nil
 }
 
 func (s *Store) bootstrap() (string, error) {
@@ -140,14 +172,23 @@ func (s *Store) Snapshot() model.State {
 	return cloneState(s.st)
 }
 
-// Update runs fn against the live state and persists if fn returns nil.
+// Update runs fn against a clone of the live state. The clone is
+// published only after fn succeeds and the snapshot is persisted, so a
+// rejected change cannot leak into later reads or writes.
 func (s *Store) Update(fn func(*model.State) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := fn(&s.st); err != nil {
+	next := cloneState(s.st)
+	if err := fn(&next); err != nil {
 		return err
 	}
-	return s.persistLocked()
+	prev := s.st
+	s.st = next
+	if err := s.persistLocked(); err != nil {
+		s.st = prev
+		return err
+	}
+	return nil
 }
 
 func (s *Store) persistLocked() error {

@@ -104,6 +104,7 @@ func TestPlacesPersistAndInherit(t *testing.T) {
 	}
 
 	// Reopen the same data dir: the workspace is still there.
+	s.Close()
 	s2, err := New(Options{DataDir: s.DataDir()})
 	if err != nil {
 		t.Fatal(err)

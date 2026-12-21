@@ -16,6 +16,7 @@
 
   let role = "viewer";
   let last = "";
+  let rev = 0;
   let ws;
 
   function connect() {
@@ -45,16 +46,18 @@
       if (msg.type === "composer-snapshot") {
         const snap = msg.json || {};
         last = snap.text || "";
+        rev = snap.rev || 0;
         if (document.activeElement !== input) input.value = last;
         return;
       }
       if (msg.type === "ctrl" && msg.json) {
         const c = msg.json;
-        if (c.type === "composer-op" && c.op) {
-          // Authoritative refresh: ask for nothing; apply locally from snapshot-like text if present.
+        if (c.type === "composer-op" && c.op && c.op.rev) {
+          rev = c.op.rev;
         }
         if (c.type === "composer-snapshot") {
           last = (c.snapshot && c.snapshot.text) || "";
+          rev = (c.snapshot && c.snapshot.rev) || rev;
           if (document.activeElement !== input) input.value = last;
         }
         if (c.type === "board-state") renderBoard(c.cards || []);
@@ -73,6 +76,7 @@
   input.addEventListener("input", () => {
     const next = input.value;
     const op = TandemLib.diffOp(last, next, "me");
+    op.baseRev = rev;
     last = next;
     send({ type: "op", op });
   });

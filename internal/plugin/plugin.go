@@ -473,6 +473,9 @@ func (p *processPlugin) Close() {
 // so folder loading and hot reload have a working sample on disk.
 func InstallExample(dir string) error {
 	pdir := filepath.Join(dir, "activity-log")
+	if _, err := os.Stat(filepath.Join(pdir, "plugin.json")); err == nil {
+		return nil // already installed; leave operator edits alone
+	}
 	if err := os.MkdirAll(pdir, 0o700); err != nil {
 		return err
 	}

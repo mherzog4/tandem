@@ -22,7 +22,7 @@ func osGetwd() (string, error) { return os.Getwd() }
 func timeNow() time.Time       { return time.Now().UTC() }
 
 func (s *Server) attachHub(live *worker.Live, placeID string) {
-	h := &hub{live: live, placeID: placeID, idents: map[string]access.Principal{}}
+	h := &hub{live: live, placeID: placeID, idents: map[string]access.Principal{}, locals: map[*websocket.Conn]access.Principal{}}
 	if link := live.Link(); link != nil {
 		b := broker.New(link)
 		b.Doc = live.Doc
@@ -57,10 +57,18 @@ func (s *Server) attachHub(live *worker.Live, placeID string) {
 		h.broker = b
 		link.OnPresence = func(event, name, conn string) {
 			if event == "join" {
+				h.mu.Lock()
+				if _, ok := h.idents[conn]; !ok {
+					h.idents[conn] = access.GuestPrincipal()
+				}
+				h.mu.Unlock()
 				s.plugins.Hook("guest-joined", map[string]any{"name": name, "session": live.Meta.ID})
 			} else {
 				s.plugins.Hook("guest-left", map[string]any{"name": name, "session": live.Meta.ID})
 				b.Leave(name, conn) // a leaving controller hands control back
+				h.mu.Lock()
+				delete(h.idents, conn)
+				h.mu.Unlock()
 			}
 		}
 	}
@@ -159,13 +167,25 @@ func (s *Server) serveSessionWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
+	h.mu.Lock()
+	h.locals[conn] = p
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		delete(h.locals, conn)
+		h.mu.Unlock()
+	}()
 
 	role := access.EffectiveRole(st, p, h.placeID, "")
-	hello, _ := json.Marshal(map[string]any{
+	helloBody := map[string]any{
 		"type": "hello", "role": role, "name": p.User.Name,
-		"joinUrl": h.live.Status().JoinURL, "policy": policyOf(st, h.placeID),
+		"policy": policyOf(st, h.placeID),
 		"status": h.live.Status().Status,
-	})
+	}
+	if access.Can(st, p, h.placeID, "", model.TickAdmin) {
+		helloBody["joinUrl"] = h.live.Status().JoinURL
+	}
+	hello, _ := json.Marshal(helloBody)
 	_ = conn.Write(r.Context(), websocket.MessageText, hello)
 
 	ch := h.live.Subscribe()
@@ -193,6 +213,9 @@ func (s *Server) serveSessionWS(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
+			if !access.Can(s.store.Snapshot(), p, h.placeID, "", model.TickRead) {
+				return
+			}
 			b, _ := json.Marshal(ev)
 			if err := conn.Write(r.Context(), websocket.MessageText, b); err != nil {
 				return
@@ -216,6 +239,9 @@ func (s *Server) handleLocal(h *hub, p access.Principal, data []byte) {
 		return
 	}
 	st := s.store.Snapshot()
+	if !access.Can(st, p, h.placeID, "", model.TickRead) {
+		return
+	}
 	if msg.Author == "" {
 		msg.Author = p.User.Name
 	}
@@ -273,7 +299,7 @@ func (s *Server) handleLocal(h *hub, p access.Principal, data []byte) {
 		if msg.Keys == "" {
 			msg.Keys = msg.Text
 		}
-		_ = h.live.WriteHost([]byte(msg.Keys))
+		h.live.WriteSigned([]byte(msg.Keys))
 	case "resize":
 		// ignored in this slice; PTY stays at the start size
 	}

@@ -55,6 +55,7 @@ type hub struct {
 	broker  *broker.Broker
 	placeID string
 	idents  map[string]access.Principal // relay conn -> principal
+	locals  map[*websocket.Conn]access.Principal
 	mu      sync.Mutex
 }
 
@@ -72,9 +73,11 @@ func New(opt Options) (*Server, error) {
 	}
 	pluginDir := filepath.Join(st.DirPath(), "plugins")
 	if err := os.MkdirAll(pluginDir, 0o700); err != nil {
+		st.Close()
 		return nil, err
 	}
 	if err := plugin.InstallExample(pluginDir); err != nil {
+		st.Close()
 		return nil, err
 	}
 	pm := plugin.NewManager([]string{pluginDir}, plugin.NewActivityLog())
@@ -168,6 +171,7 @@ func (s *Server) Close() {
 	s.workers.CloseAll()
 	s.plugins.Close()
 	s.store.ClearPID()
+	s.store.Close()
 }
 
 // AddrHint is the URL a local browser should open.
@@ -191,11 +195,11 @@ func bearer(r *http.Request) string {
 	if strings.HasPrefix(strings.ToLower(h), "bearer ") {
 		return strings.TrimSpace(h[7:])
 	}
-	if c, err := r.Cookie("tandem_token"); err == nil {
-		return c.Value
-	}
 	if t := r.URL.Query().Get("token"); t != "" {
 		return t
+	}
+	if c, err := r.Cookie("tandem_token"); err == nil {
+		return c.Value
 	}
 	return ""
 }
@@ -216,6 +220,7 @@ func readJSON(r *http.Request, v any) error {
 }
 
 func (s *Server) notify() {
+	s.dropRevokedGuests()
 	snap := s.publicState(access.Principal{User: model.User{Owner: true}, Subject: "owner"})
 	b, _ := json.Marshal(map[string]any{"type": "state", "state": snap})
 	s.mu.Lock()
@@ -225,6 +230,34 @@ func (s *Server) notify() {
 		case ch <- b:
 		default:
 		}
+	}
+}
+
+func (s *Server) dropRevokedGuests() {
+	st := s.store.Snapshot()
+	s.mu.Lock()
+	hubs := make([]*hub, 0, len(s.hubs))
+	for _, h := range s.hubs {
+		hubs = append(hubs, h)
+	}
+	s.mu.Unlock()
+	for _, h := range hubs {
+		link := h.live.Link()
+		if link == nil {
+			continue
+		}
+		h.mu.Lock()
+		for conn, p := range h.idents {
+			if !access.Can(st, p, h.placeID, "", model.TickRead) {
+				link.Drop(conn)
+			}
+		}
+		for conn, p := range h.locals {
+			if !access.Can(st, p, h.placeID, "", model.TickRead) {
+				_ = conn.Close(websocket.StatusPolicyViolation, "access revoked")
+			}
+		}
+		h.mu.Unlock()
 	}
 }
 
@@ -278,6 +311,9 @@ func (s *Server) publicState(p access.Principal) map[string]any {
 		if access.Can(st, p, sess.PlaceID, "", model.TickRead) {
 			if lv := s.workers.Get(sess.ID); lv != nil {
 				sess = lv.Status()
+			}
+			if !access.Can(st, p, sess.PlaceID, "", model.TickAdmin) {
+				sess.JoinURL = ""
 			}
 			sessions = append(sessions, sess)
 		}

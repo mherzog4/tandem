@@ -15,6 +15,7 @@ import (
 	"github.com/mherzog4/tandem/internal/hostlink"
 	"github.com/mherzog4/tandem/internal/model"
 	"github.com/mherzog4/tandem/internal/ptywrap"
+	"github.com/mherzog4/tandem/internal/redact"
 	"github.com/mherzog4/tandem/internal/signer"
 	"github.com/mherzog4/tandem/internal/store"
 )
@@ -36,6 +37,7 @@ type Live struct {
 	link      *hostlink.Link
 	hostToken string
 	closed    bool
+	redact    *redact.Redactor
 }
 
 // Event is a live update pushed to local subscribers.
@@ -82,6 +84,20 @@ func (m *Manager) Start(meta model.Session) (*Live, error) {
 		subs:      map[chan Event]struct{}{},
 		hostToken: tok,
 	}
+	lv.redact = redact.New(writerFunc(func(p []byte) (int, error) {
+		lv.mu.Lock()
+		lv.scroll = append(lv.scroll, p...)
+		if over := len(lv.scroll) - scrollMax; over > 0 {
+			lv.scroll = lv.scroll[over:]
+		}
+		link := lv.link
+		lv.mu.Unlock()
+		if link != nil {
+			_, _ = link.Write(p)
+		}
+		lv.broadcast(Event{Type: "pty", Data: base64.StdEncoding.EncodeToString(p)})
+		return len(p), nil
+	}))
 	lv.Meta.Status = "running"
 	lv.Meta.UpdatedAt = time.Now().UTC()
 
@@ -105,30 +121,29 @@ func (m *Manager) Start(meta model.Session) (*Live, error) {
 
 func (lv *Live) pump() {
 	for chunk := range lv.pty.Output() {
-		lv.mu.Lock()
-		lv.scroll = append(lv.scroll, chunk...)
-		if over := len(lv.scroll) - scrollMax; over > 0 {
-			lv.scroll = lv.scroll[over:]
-		}
-		link := lv.link
-		lv.mu.Unlock()
-		if link != nil {
-			_, _ = link.Write(chunk)
-		}
-		lv.broadcast(Event{Type: "pty", Data: base64.StdEncoding.EncodeToString(chunk)})
+		_, _ = lv.redact.Write(chunk)
 	}
 	code, _ := lv.pty.Wait()
+	// Give the redactor a moment to flush a trailing partial line.
+	time.Sleep(60 * time.Millisecond)
 	lv.mu.Lock()
 	lv.Meta.Status = "exited"
 	lv.Meta.ExitCode = code
 	lv.Meta.UpdatedAt = time.Now().UTC()
+	lv.Meta.JoinURL = ""
 	link := lv.link
+	lv.link = nil
 	lv.mu.Unlock()
 	lv.broadcast(Event{Type: "exit", JSON: map[string]any{"code": code}})
 	if link != nil {
 		_ = link.WriteControl(map[string]any{"type": "exit", "code": code})
+		_ = link.Close()
 	}
 }
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 // Get returns a live session.
 func (m *Manager) Get(id string) *Live {
@@ -243,6 +258,14 @@ func (lv *Live) WriteHost(p []byte) error {
 	}
 	_, err := pt.WriteHost(p)
 	return err
+}
+
+// WriteSigned sends network-derived keystrokes through the signed injector.
+func (lv *Live) WriteSigned(p []byte) {
+	if len(p) == 0 {
+		return
+	}
+	lv.Injector.Submit(lv.Sign.SignRaw(string(p)))
 }
 
 // SubmitSigned writes a signed submit through the injector.

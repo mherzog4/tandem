@@ -182,11 +182,30 @@ func (s *Server) apiPlace(w http.ResponseWriter, r *http.Request, p access.Princ
 			writeErr(w, 404, places.ErrNotFound)
 			return
 		}
+		tr := places.FromState(st)
+		var pathOut []model.Place
+		for _, anc := range tr.Path(id) {
+			if access.Can(st, p, anc.ID, "", model.TickRead) {
+				pathOut = append(pathOut, anc)
+			}
+		}
+		var kids []model.Place
+		for _, ch := range tr.Children(id) {
+			if access.Can(st, p, ch.ID, "", model.TickRead) {
+				kids = append(kids, ch)
+			}
+		}
+		var things []places.Resolved
+		for _, th := range tr.Resolve(id) {
+			if access.Can(st, p, id, th.ID, model.TickRead) {
+				things = append(things, th)
+			}
+		}
 		writeJSON(w, 200, map[string]any{
 			"place":    pl,
-			"path":     places.FromState(st).Path(id),
-			"children": places.FromState(st).Children(id),
-			"things":   places.FromState(st).Resolve(id),
+			"path":     pathOut,
+			"children": kids,
+			"things":   things,
 			"role":     access.EffectiveRole(st, p, id, ""),
 		})
 	case http.MethodPatch:
@@ -220,6 +239,11 @@ func (s *Server) apiPlace(w http.ResponseWriter, r *http.Request, p access.Princ
 			writeErr(w, 403, access.ErrForbidden)
 			return
 		}
+		for _, sess := range st.Sessions {
+			if sess.PlaceID == id {
+				s.workers.Stop(sess.ID)
+			}
+		}
 		if err := s.store.Update(func(st *model.State) error { return places.DeletePlace(st, id) }); err != nil {
 			writeErr(w, 400, err)
 			return
@@ -248,6 +272,14 @@ func (s *Server) apiPutThing(w http.ResponseWriter, r *http.Request, p access.Pr
 	if !access.Can(st, p, body.PlaceID, "", model.TickWrite) {
 		writeErr(w, 403, access.ErrForbidden)
 		return
+	}
+	for _, existing := range st.Things {
+		if existing.PlaceID == body.PlaceID && existing.Kind == body.Kind && existing.Name == body.Name {
+			if !access.Can(st, p, body.PlaceID, existing.ID, model.TickWrite) {
+				writeErr(w, 403, access.ErrForbidden)
+				return
+			}
+		}
 	}
 	var th model.Thing
 	err := s.store.Update(func(st *model.State) error {
@@ -394,6 +426,10 @@ func (s *Server) apiCreateInvite(w http.ResponseWriter, r *http.Request, p acces
 	if body.Role == "" {
 		body.Role = model.RoleParticipant
 	}
+	if body.GroupID != "" && !p.User.Owner && access.EffectiveRole(st, p, globalID(st), "") != model.RoleAdmin {
+		writeErr(w, 403, access.ErrForbidden)
+		return
+	}
 	var inv model.Invite
 	var raw string
 	err := s.store.Update(func(st *model.State) error {
@@ -486,7 +522,7 @@ func (s *Server) apiStartSession(w http.ResponseWriter, r *http.Request, p acces
 	if body.ParentID == "" {
 		body.ParentID = globalID(st)
 	}
-	if !access.Can(st, p, body.ParentID, "", model.TickWrite) {
+	if !access.Can(st, p, body.ParentID, "", model.TickSubmit) {
 		writeErr(w, 403, access.ErrForbidden)
 		return
 	}
@@ -499,46 +535,42 @@ func (s *Server) apiStartSession(w http.ResponseWriter, r *http.Request, p acces
 	if body.Cwd == "" {
 		body.Cwd, _ = osGetwd()
 	}
-	var sess model.Session
-	var place model.Place
-	err := s.store.Update(func(st *model.State) error {
-		pl, err := places.CreatePlace(st, body.ParentID, model.KindSession, body.Name)
-		if err != nil {
-			return err
-		}
-		if body.Policy != "" {
-			_, _ = places.UpdatePlace(st, pl.ID, "", nil, body.Policy)
-			pl.Policy = body.Policy
-		}
-		place = pl
-		access.EnsureGuestGrant(st, pl.ID, model.RoleParticipant)
-		now := timeNow()
-		sess = model.Session{
-			ID: store.NewID(), PlaceID: pl.ID, Command: body.Command, Cwd: body.Cwd,
-			Status: "idle", Policy: pl.Policy, CreatedAt: now, UpdatedAt: now,
-		}
-		st.Sessions = append(st.Sessions, sess)
-		return nil
-	})
+	probe := st
+	place, err := places.CreatePlace(&probe, body.ParentID, model.KindSession, body.Name)
 	if err != nil {
 		writeErr(w, 400, err)
 		return
+	}
+	if body.Policy != "" {
+		if _, err := places.UpdatePlace(&probe, place.ID, "", nil, body.Policy); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		place.Policy = body.Policy
+	}
+	now := timeNow()
+	sess := model.Session{
+		ID: store.NewID(), PlaceID: place.ID, Command: body.Command, Cwd: body.Cwd,
+		Status: "idle", Policy: place.Policy, CreatedAt: now, UpdatedAt: now,
 	}
 	live, err := s.workers.Start(sess)
 	if err != nil {
 		writeErr(w, 500, err)
 		return
 	}
-	s.attachHub(live, place.ID)
 	meta := live.Status()
-	_ = s.store.Update(func(st *model.State) error {
-		for i := range st.Sessions {
-			if st.Sessions[i].ID == meta.ID {
-				st.Sessions[i] = meta
-			}
-		}
+	err = s.store.Update(func(st *model.State) error {
+		st.Places = append(st.Places, place)
+		access.EnsureGuestGrant(st, place.ID, model.RoleParticipant)
+		st.Sessions = append(st.Sessions, meta)
 		return nil
 	})
+	if err != nil {
+		live.Close()
+		writeErr(w, 500, err)
+		return
+	}
+	s.attachHub(live, place.ID)
 	s.plugins.Hook("session-started", map[string]any{"id": meta.ID, "placeId": place.ID, "command": meta.Command})
 	s.notify()
 	writeJSON(w, 200, meta)
@@ -564,6 +596,9 @@ func (s *Server) apiSession(w http.ResponseWriter, r *http.Request, p access.Pri
 	}
 	if lv := s.workers.Get(id); lv != nil {
 		sess = lv.Status()
+	}
+	if !access.Can(st, p, sess.PlaceID, "", model.TickAdmin) {
+		sess.JoinURL = ""
 	}
 	if len(parts) == 2 && parts[1] == "stop" && r.Method == http.MethodPost {
 		if !access.Can(st, p, sess.PlaceID, "", model.TickAdmin) && !access.Can(st, p, sess.PlaceID, "", model.TickSubmit) {
@@ -621,6 +656,9 @@ func (s *Server) apiPlugin(w http.ResponseWriter, r *http.Request, p access.Prin
 		return
 	}
 	if len(parts) == 3 && parts[1] == "panel" && r.Method == http.MethodGet {
+		if !s.requireAdmin(w, p) {
+			return
+		}
 		html, err := s.plugins.PanelHTML(name, parts[2])
 		if err != nil {
 			writeErr(w, 400, err)

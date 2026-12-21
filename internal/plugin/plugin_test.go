@@ -33,6 +33,27 @@ func TestBuiltinActivityLog(t *testing.T) {
 	}
 }
 
+func TestInstallExamplePreservesEdits(t *testing.T) {
+	dir := t.TempDir()
+	if err := InstallExample(dir); err != nil {
+		t.Fatal(err)
+	}
+	run := filepath.Join(dir, "activity-log", "run")
+	if err := os.WriteFile(run, []byte("#!/bin/sh\necho custom\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallExample(dir); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "#!/bin/sh\necho custom\n" {
+		t.Fatalf("restart overwrote plugin: %q", b)
+	}
+}
+
 func TestProcessPluginLoadHookReload(t *testing.T) {
 	dir := t.TempDir()
 	if err := InstallExample(dir); err != nil {

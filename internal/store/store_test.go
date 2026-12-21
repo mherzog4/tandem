@@ -39,10 +39,12 @@ func TestOpenCreatesPrivateDirAndOwner(t *testing.T) {
 		t.Fatal("owner token hash mismatch")
 	}
 
+	s.Close()
 	s2, tok2, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer s2.Close()
 	if tok2 != "" {
 		t.Fatal("second open must not mint a new owner token")
 	}
@@ -64,10 +66,12 @@ func TestPlacesPersistAcrossReopen(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	s.Close()
 	s2, _, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer s2.Close()
 	found := false
 	for _, p := range s2.Snapshot().Places {
 		if p.ID == "ws1" && p.Name == "app" {
@@ -91,11 +95,46 @@ func TestRecoverMarksRunningSessionsExited(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	s.Close()
 	s2, _, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer s2.Close()
 	if s2.Snapshot().Sessions[0].Status != "exited" {
 		t.Fatalf("status = %s, want exited", s2.Snapshot().Sessions[0].Status)
+	}
+}
+
+func TestUpdateRollsBackRejectedChange(t *testing.T) {
+	dir := t.TempDir()
+	s, _, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	gid := s.Snapshot().Places[0].ID
+	err = s.Update(func(st *model.State) error {
+		st.Places[0].Name = "mutated"
+		return os.ErrInvalid
+	})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if s.Snapshot().Places[0].Name == "mutated" {
+		t.Fatal("rejected update leaked into live state")
+	}
+	_ = gid
+}
+
+func TestSecondOpenFailsWhileLocked(t *testing.T) {
+	dir := t.TempDir()
+	s, _, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, _, err := Open(dir); err == nil {
+		t.Fatal("second open should fail while the first holds the lock")
 	}
 }

@@ -433,6 +433,15 @@ func (l *Link) sendApproval() {
 func (l *Link) Admit(cid string) { l.sendPlain(map[string]any{"type": "admit", "cid": cid}) }
 func (l *Link) Deny(cid string)  { l.sendPlain(map[string]any{"type": "deny", "cid": cid}) }
 
+// Drop asks the relay to close one guest connection after the host
+// revokes that guest's read access.
+func (l *Link) Drop(cid string) {
+	if cid == "" {
+		return
+	}
+	l.sendPlain(map[string]any{"type": "drop", "cid": cid})
+}
+
 func (l *Link) sendPlain(v any) {
 	msg, _ := json.Marshal(v)
 	select {

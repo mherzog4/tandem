@@ -82,8 +82,8 @@
     $("who").textContent = (state.me && state.me.name) || "";
     renderTree();
     renderPlugins();
-    const home = (state.places || []).find((p) => p.kind === "global");
-    if (home) openPlace(home.id);
+    const roots = visibleRoots();
+    if (roots[0]) openPlace(roots[0].id);
     watch();
   }
 
@@ -108,11 +108,14 @@
     return (state.places || []).filter((p) => p.parentId === id);
   }
 
+  function visibleRoots() {
+    const ids = new Set((state.places || []).map((p) => p.id));
+    return (state.places || []).filter((p) => !p.parentId || !ids.has(p.parentId));
+  }
+
   function renderTree() {
-    const root = (state.places || []).find((p) => p.kind === "global");
     const el = $("tree");
     el.innerHTML = "";
-    if (!root) return;
     const walk = (place, depth) => {
       const d = document.createElement("div");
       d.className = "place" + (current === place.id ? " active" : "");
@@ -125,7 +128,7 @@
       el.appendChild(d);
       childrenOf(place.id).forEach((c) => walk(c, depth + 1));
     };
-    walk(root, 0);
+    visibleRoots().forEach((root) => walk(root, 0));
   }
 
   async function openPlace(id, quiet) {
@@ -155,7 +158,7 @@
     if (sess) {
       const card = document.createElement("div");
       card.className = "card";
-      card.innerHTML = "<b>Session</b> · " + sess.status + (sess.command ? " · " + sess.command.join(" ") : "");
+      card.textContent = "Session · " + sess.status + (sess.command ? " · " + sess.command.join(" ") : "");
       const open = document.createElement("button");
       open.textContent = "Open live session";
       open.onclick = () => { location.href = "/session/" + sess.id; };
@@ -176,7 +179,10 @@
     (detail.things || []).forEach((th) => {
       const c = document.createElement("div");
       c.className = "card";
-      c.innerHTML = "<b>" + th.kind + "</b> " + th.name + (th.inherited ? " <span class='muted'>inherited from " + th.fromName + "</span>" : "");
+      const title = document.createElement("b");
+      title.textContent = th.kind;
+      c.appendChild(title);
+      c.appendChild(document.createTextNode(" " + th.name + (th.inherited ? " inherited from " + th.fromName : "")));
       const pre = document.createElement("pre");
       pre.textContent = th.content || "";
       pre.style.whiteSpace = "pre-wrap";
@@ -255,7 +261,11 @@
         const from = (detail.path || []).find((p) => p.id === g.placeId);
         const tr = document.createElement("tr");
         const inherited = g.placeId !== detail.place.id;
-        tr.innerHTML = "<td>" + g.subject + "</td><td>" + g.role + "</td><td>" + (inherited ? "inherited · " + (from ? from.name : "") : "this place") + "</td>";
+        [g.subject, g.role, inherited ? "inherited · " + (from ? from.name : "") : "this place"].forEach((text) => {
+          const td = document.createElement("td");
+          td.textContent = text;
+          tr.appendChild(td);
+        });
         table.appendChild(tr);
       });
       el.appendChild(table);
