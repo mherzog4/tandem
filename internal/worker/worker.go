@@ -101,11 +101,13 @@ func (m *Manager) Start(meta model.Session) (*Live, error) {
 		lv.seq++
 		seq := lv.seq
 		link := lv.link
+		// Fan out under the same lock as the append so a subscriber
+		// that snapshots scrollback cannot also receive this chunk live.
+		lv.broadcastLocked(Event{Type: "pty", Data: base64.StdEncoding.EncodeToString(p), Seq: seq})
 		lv.mu.Unlock()
 		if link != nil {
 			_, _ = link.Write(p)
 		}
-		lv.broadcast(Event{Type: "pty", Data: base64.StdEncoding.EncodeToString(p), Seq: seq})
 		return len(p), nil
 	}))
 	lv.Meta.Status = "running"
@@ -205,12 +207,12 @@ func (lv *Live) Subscribe() chan Event {
 	lv.mu.Lock()
 	lv.subs[ch] = struct{}{}
 	snap := append([]byte(nil), lv.scroll...)
-	// Replay is queued before unlock so a concurrent PTY chunk cannot
-	// land on this subscriber ahead of the snapshot.
+	// Queue every initial snapshot before unlock so broadcast cannot
+	// fill or close this channel while Subscribe is still sending.
 	ch <- Event{Type: "replay", Data: base64.StdEncoding.EncodeToString(snap), Seq: lv.seq}
-	lv.mu.Unlock()
 	ch <- Event{Type: "composer-snapshot", JSON: lv.Doc.Snapshot()}
 	ch <- Event{Type: "board-state", JSON: lv.Board.Cards()}
+	lv.mu.Unlock()
 	return ch
 }
 
@@ -223,6 +225,10 @@ func (lv *Live) Unsubscribe(ch chan Event) {
 func (lv *Live) broadcast(ev Event) {
 	lv.mu.Lock()
 	defer lv.mu.Unlock()
+	lv.broadcastLocked(ev)
+}
+
+func (lv *Live) broadcastLocked(ev Event) {
 	for ch := range lv.subs {
 		select {
 		case ch <- ev:

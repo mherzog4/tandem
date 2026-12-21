@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/mherzog4/tandem/internal/model"
+	"github.com/mherzog4/tandem/internal/relay"
 )
 
 func dialWatch(t *testing.T, hsURL, tok string) *websocket.Conn {
@@ -218,4 +220,105 @@ func TestWatchPresenceHereAndLeave(t *testing.T) {
 		time.Sleep(30 * time.Millisecond)
 	}
 	t.Fatal("owner never appeared on place roster")
+}
+
+func TestRelayGuestsAppearOnSessionRoster(t *testing.T) {
+	rs := httptest.NewServer(relay.NewServer("http://relay.test"))
+	t.Cleanup(rs.Close)
+	wsBase := "ws" + strings.TrimPrefix(rs.URL, "http")
+	_, hs, tok := startTest(t, wsBase)
+
+	var sess model.Session
+	decode(t, api(t, hs, http.MethodPost, "/api/sessions", tok, map[string]any{
+		"name": "pair", "command": []string{"sh", "-c", "sleep 4"},
+	}), &sess)
+	if sess.JoinURL == "" {
+		t.Fatal("expected relay join URL")
+	}
+	id := sess.JoinURL[strings.LastIndex(sess.JoinURL, "/s/")+3 : strings.Index(sess.JoinURL, "#")]
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	g1, _, err := websocket.Dial(ctx, wsBase+"/ws/join/"+id+"?name=Dana", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g1.Close(websocket.StatusNormalClosure, "")
+	g2, _, err := websocket.Dial(ctx, wsBase+"/ws/join/"+id+"?name=Evan", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g2.Close(websocket.StatusNormalClosure, "")
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		var roster map[string]any
+		decode(t, api(t, hs, http.MethodGet, "/api/sessions/"+sess.ID+"/presence", tok, nil), &roster)
+		members := membersOf(t, roster["members"])
+		if findMember(members, "Dana") != nil && findMember(members, "Evan") != nil {
+			return
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	t.Fatal("anonymous relay guests missing from session roster")
+}
+
+func TestChildOnlyInviteeAppearsOnParentRoster(t *testing.T) {
+	_, hs, tok := startTest(t, "")
+	gid := globalIDFrom(t, hs, tok)
+	var ws model.Place
+	decode(t, api(t, hs, http.MethodPost, "/api/places", tok, map[string]any{
+		"parentId": gid, "kind": "workspace", "name": "Engineering",
+	}), &ws)
+	var sess model.Session
+	decode(t, api(t, hs, http.MethodPost, "/api/sessions", tok, map[string]any{
+		"parentId": ws.ID, "name": "pair", "command": []string{"sh", "-c", "sleep 3"},
+	}), &sess)
+	vic := redeem(t, hs, tok, sess.PlaceID, "viewer", "Vic")
+	conn := dialSession(t, hs.URL, sess.ID, vic)
+	_ = wsReadUntil(t, conn, func(m map[string]any) bool { return m["type"] == "hello" })
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		var roster map[string]any
+		decode(t, api(t, hs, http.MethodGet, "/api/places/"+ws.ID+"/presence", tok, nil), &roster)
+		if findMember(membersOf(t, roster["members"]), "Vic") != nil {
+			return
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	t.Fatal("child-only invitee missing from parent roster")
+}
+
+func TestWatchPresenceRefiltersAfterRevoke(t *testing.T) {
+	s, hs, tok := startTest(t, "")
+	gid := globalIDFrom(t, hs, tok)
+	viewer := redeem(t, hs, tok, gid, "viewer", "Vic")
+	watch := dialWatch(t, hs.URL, viewer)
+	_ = readJSONMsg(t, watch, func(m map[string]any) bool { return m["type"] == "presence-snapshot" })
+
+	decode(t, api(t, hs, http.MethodPost, "/api/grants", tok, map[string]any{
+		"placeId": gid, "subject": "user:" + userID(t, s, "Vic"), "role": "none",
+	}), &map[string]any{})
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		_, data, err := watch.Read(ctx)
+		cancel()
+		if err != nil {
+			continue
+		}
+		var msg map[string]any
+		if json.Unmarshal(data, &msg) != nil {
+			continue
+		}
+		if msg["type"] != "presence-snapshot" {
+			continue
+		}
+		places, _ := msg["places"].(map[string]any)
+		if _, ok := places[gid]; !ok {
+			return
+		}
+	}
+	t.Fatal("revoked viewer kept receiving Global presence")
 }

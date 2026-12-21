@@ -112,6 +112,37 @@ func TestSubscribeSeqNoOverlap(t *testing.T) {
 	}
 }
 
+func TestSubscribeDuringBurstDoesNotPanic(t *testing.T) {
+	m := NewManager("")
+	defer m.CloseAll()
+	lv, err := m.Start(model.Session{ID: "s", Command: []string{"sh", "-c", "i=0; while [ $i -lt 80 ]; do printf 'B%03d\\n' $i; i=$((i+1)); done; sleep 0.3"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(6 * time.Second)
+	for time.Now().Before(deadline) {
+		ch := lv.Subscribe()
+		select {
+		case ev, ok := <-ch:
+			if !ok {
+				lv.Unsubscribe(ch)
+				continue
+			}
+			if ev.Type != "replay" {
+				t.Fatalf("first event %s", ev.Type)
+			}
+		case <-time.After(time.Second):
+			lv.Unsubscribe(ch)
+			t.Fatal("subscribe produced no replay")
+		}
+		lv.Unsubscribe(ch)
+		if strings.Contains(string(lv.Scrollback()), "B079") {
+			return
+		}
+	}
+	t.Fatal("burst did not finish")
+}
+
 func TestStopEndsSession(t *testing.T) {
 	m := NewManager("")
 	lv, err := m.Start(model.Session{ID: "s", Command: []string{"sh", "-c", "sleep 30"}})

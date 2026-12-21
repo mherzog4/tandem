@@ -204,7 +204,11 @@ func (s *Server) collectRoster(st model.State, viewer access.Principal, keep fun
 		if c.placeID != "" && !access.Can(st, viewer, c.placeID, "", model.TickRead) {
 			return
 		}
-		role := access.EffectiveRole(st, c.principal, rolePlace, "")
+		memberPlace := c.placeID
+		if memberPlace == "" {
+			memberPlace = rolePlace
+		}
+		role := access.EffectiveRole(st, c.principal, memberPlace, "")
 		if role == model.RoleNone {
 			return
 		}

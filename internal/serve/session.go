@@ -308,18 +308,27 @@ func (s *Server) handleSessionPing(out *wsOut, r *http.Request, data []byte) boo
 }
 
 func (s *Server) joinRelayPresence(sessionID, placeID, conn, name string, p access.Principal) {
+	agg := p.Subject
 	if p.Guest || p.Subject == "" || p.Subject == model.GuestSubject {
+		// Keep GuestPrincipal for RBAC: the shared "guest" grant is
+		// what gives anonymous visitors Participant. A per-connection
+		// subject is only for roster aggregation so two guests stay
+		// distinct people.
 		p = access.GuestPrincipal()
-		p.Subject = "guest:" + sessionID + ":" + conn
 		if name != "" {
 			p.User.Name = name
 		}
+		agg = "guest:" + sessionID + ":" + conn
 	}
 	role := access.EffectiveRole(s.store.Snapshot(), p, placeID, "")
 	if role == model.RoleNone {
 		return
 	}
 	c := presenceConnFrom("relay:"+sessionID+":"+conn, p, placeID, sessionID, presenceInSession, role)
+	c.subject = agg
+	if p.Guest {
+		c.memberID = agg
+	}
 	if name != "" {
 		c.name = name
 	}

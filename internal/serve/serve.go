@@ -412,9 +412,16 @@ func (s *Server) serveWatch(w http.ResponseWriter, r *http.Request) {
 		case msg := <-wt.ch:
 			out := msg
 			var peek map[string]any
-			if json.Unmarshal(msg, &peek) == nil && peek["type"] == "state" {
-				filtered, _ := json.Marshal(map[string]any{"type": "state", "state": s.publicState(p)})
-				out = filtered
+			if json.Unmarshal(msg, &peek) == nil {
+				switch peek["type"] {
+				case "state":
+					filtered, _ := json.Marshal(map[string]any{"type": "state", "state": s.publicState(p)})
+					out = filtered
+				case "presence-snapshot", "presence":
+					// Recompute so a queued roster cannot outlive a revoke.
+					filtered, _ := json.Marshal(s.presenceSnapshot(p))
+					out = filtered
+				}
 			}
 			if err := conn.Write(r.Context(), websocket.MessageText, out); err != nil {
 				return
