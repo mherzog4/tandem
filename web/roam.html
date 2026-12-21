@@ -33,6 +33,11 @@
   td, th { text-align: left; padding: 4px 6px; border-bottom: 1px solid #21262d; }
   #pluginpanel { font-size: 12px; max-height: 220px; overflow: auto; }
   #pluginpanel pre { white-space: pre-wrap; word-break: break-word; margin: 0; }
+  #domainboard .card { display: block; }
+  #plugininstall { display: none; margin-top: 8px; }
+  #plugininstall.on { display: block; }
+  .plugactions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .plugactions button { padding: 4px 8px; font-size: 12px; }
   @media (max-width: 900px) {
     #shell.on { grid-template-columns: 1fr; grid-template-rows: auto 1fr auto; }
     #nav, #side { border: 0; border-bottom: 1px solid #30363d; max-height: 30vh; }
@@ -75,6 +80,13 @@
     <div id="share"></div>
     <h2>Plugins</h2>
     <div id="plugins"></div>
+    <div id="plugininstall">
+      <input id="pluginpath" placeholder="folder path or git URL" size="28">
+      <div class="row">
+        <button class="ghost" id="plugininstallbtn">Install plugin</button>
+      </div>
+      <div id="pluginerr" class="err"></div>
+    </div>
     <div id="pluginpanel"></div>
   </aside>
 </div>

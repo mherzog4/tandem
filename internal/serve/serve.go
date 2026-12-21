@@ -46,6 +46,7 @@ type Server struct {
 	store   *store.Store
 	workers *worker.Manager
 	plugins *plugin.Manager
+	domain  *plugin.DomainBoard
 	http    *http.Server
 
 	mu       sync.Mutex
@@ -108,7 +109,8 @@ func New(opt Options) (*Server, error) {
 		st.Close()
 		return nil, err
 	}
-	pm := plugin.NewManager([]string{pluginDir}, plugin.NewActivityLog())
+	domain := plugin.NewDomainBoard(nil)
+	pm := plugin.NewManager([]string{pluginDir}, plugin.NewActivityLog(), domain)
 	pm.SetDisabled(st.Snapshot().Disabled)
 	if err := pm.Reload(); err != nil {
 		// A broken optional plugin must not keep the host from starting.
@@ -119,6 +121,7 @@ func New(opt Options) (*Server, error) {
 		store:    st,
 		workers:  worker.NewManager(opt.Relay),
 		plugins:  pm,
+		domain:   domain,
 		hubs:     map[string]*hub{},
 		watchers: map[*watcher]struct{}{},
 		presence: newPresence(),
@@ -136,6 +139,7 @@ func New(opt Options) (*Server, error) {
 	if s.ownerTok == "" {
 		s.ownerTok = store.OwnerTokenFile(st.DirPath())
 	}
+	domain.SetResolver(s.workspaceDir)
 	return s, nil
 }
 
@@ -481,9 +485,10 @@ func (s *Server) publicState(p access.Principal) map[string]any {
 	return map[string]any{
 		"places":   placesOut,
 		"sessions": sessions,
-		"plugins":  s.plugins.List(),
+		"plugins":  s.publicPlugins(p),
 		"me": map[string]any{
 			"id": p.User.ID, "name": p.User.Name, "owner": p.User.Owner,
+			"admin": p.User.Owner || access.EffectiveRole(st, p, globalID(st), "") == model.RoleAdmin,
 		},
 	}
 }

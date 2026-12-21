@@ -16,6 +16,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -24,6 +26,7 @@ const APIVersion = "v1"
 
 // Manifest is plugin.json.
 type Manifest struct {
+	API         string   `json:"api,omitempty"`
 	Name        string   `json:"name"`
 	Title       string   `json:"title"`
 	Description string   `json:"description"`
@@ -53,6 +56,15 @@ type Info struct {
 	Enabled bool   `json:"enabled"`
 	Error   string `json:"error,omitempty"`
 	Builtin bool   `json:"builtin,omitempty"`
+	Origin  string `json:"origin,omitempty"`
+	Source  string `json:"source,omitempty"`
+}
+
+// PlaceAware is an optional builtin extension: panels and tools that
+// need the current place (Domain Board, for example).
+type PlaceAware interface {
+	PanelAt(id string, payload map[string]any) (string, error)
+	ToolAt(name string, args map[string]any) (any, error)
 }
 
 type instance struct {
@@ -144,10 +156,20 @@ func (m *Manager) loadLocked() error {
 			continue
 		}
 		for _, e := range entries {
-			if !e.IsDir() {
+			if strings.HasPrefix(e.Name(), ".") {
 				continue
 			}
 			pdir := filepath.Join(dir, e.Name())
+			if err := confinedPluginDir(dir, pdir); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			st, err := os.Stat(pdir)
+			if err != nil || !st.IsDir() {
+				continue
+			}
 			man, err := readManifest(pdir)
 			if err != nil {
 				if firstErr == nil {
@@ -155,10 +177,11 @@ func (m *Manager) loadLocked() error {
 				}
 				continue
 			}
+			infoOrigin := readOrigin(pdir)
 			if _, exists := m.loaded[man.Name]; exists {
 				continue // builtin or earlier dir wins
 			}
-			info := Info{Manifest: man, Dir: pdir, Enabled: !m.disabled[man.Name]}
+			info := Info{Manifest: man, Dir: pdir, Enabled: !m.disabled[man.Name], Origin: infoOrigin.Kind, Source: infoOrigin.Source}
 			inst := &instance{info: info}
 			if info.Enabled {
 				if err := m.startLocked(inst); err != nil {
@@ -189,9 +212,15 @@ func (m *Manager) startLocked(inst *instance) error {
 		if entry == "" {
 			entry = "run"
 		}
-		path := entry
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(inst.info.Dir, entry)
+		if err := confineRel(inst.info.Dir, entry); err != nil {
+			return err
+		}
+		path := filepath.Join(inst.info.Dir, entry)
+		if real, err := filepath.EvalSymlinks(path); err == nil {
+			if err := insideDir(inst.info.Dir, real); err != nil {
+				return errors.New("plugin entry escapes the plugin folder")
+			}
+			path = real
 		}
 		proc, err := startProcess(path, inst.info.Dir)
 		if err != nil {
@@ -212,6 +241,7 @@ func (m *Manager) List() []Info {
 	for _, inst := range m.loaded {
 		out = append(out, inst.info)
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
 
@@ -301,9 +331,15 @@ func (m *Manager) CallTool(plugin, name string, args map[string]any) (any, error
 		return nil, fmt.Errorf("plugin %s is not loaded", plugin)
 	}
 	if inst.builtin != nil {
+		if pa, ok := inst.builtin.(PlaceAware); ok {
+			return pa.ToolAt(name, args)
+		}
 		return inst.builtin.Tool(name, args)
 	}
 	msg := map[string]any{"type": "tool", "name": name, "args": args}
+	if args != nil {
+		msg["payload"] = args
+	}
 	if inst.proc != nil {
 		return inst.proc.Call(msg)
 	}
@@ -315,6 +351,11 @@ func (m *Manager) CallTool(plugin, name string, args map[string]any) (any, error
 
 // PanelHTML returns a plugin panel body.
 func (m *Manager) PanelHTML(plugin, id string) (string, error) {
+	return m.PanelHTMLAt(plugin, id, nil)
+}
+
+// PanelHTMLAt returns a plugin panel, passing place context when present.
+func (m *Manager) PanelHTMLAt(plugin, id string, payload map[string]any) (string, error) {
 	m.mu.Lock()
 	inst := m.loaded[plugin]
 	m.mu.Unlock()
@@ -322,9 +363,15 @@ func (m *Manager) PanelHTML(plugin, id string) (string, error) {
 		return "", fmt.Errorf("plugin %s is not loaded", plugin)
 	}
 	if inst.builtin != nil {
+		if pa, ok := inst.builtin.(PlaceAware); ok {
+			return pa.PanelAt(id, payload)
+		}
 		return inst.builtin.Panel(id)
 	}
 	msg := map[string]any{"type": "panel", "id": id}
+	if payload != nil {
+		msg["payload"] = payload
+	}
 	var raw any
 	var err error
 	if inst.proc != nil {
@@ -396,6 +443,9 @@ func readManifest(dir string) (Manifest, error) {
 	}
 	if man.Runtime == "" {
 		man.Runtime = "process"
+	}
+	if err := ValidateManifest(man, dir); err != nil {
+		return Manifest{}, err
 	}
 	return man, nil
 }
@@ -483,6 +533,7 @@ func InstallExample(dir string) error {
 		Name:        "activity-log",
 		Title:       "Activity log",
 		Description: "Records session and guest events and shows them in a panel.",
+		API:         APIVersion,
 		Version:     "1.0.0",
 		Runtime:     "process",
 		Entry:       "run",

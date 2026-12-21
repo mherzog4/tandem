@@ -144,21 +144,3 @@ func serveStop() int {
 	fmt.Println("tandem serve: stop signal sent")
 	return 0
 }
-
-func pluginCmd(args []string) int {
-	dir, err := store.Dir()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
-	if d := os.Getenv("TANDEM_DATA_DIR"); d != "" {
-		dir = d
-	}
-	if len(args) == 0 || args[0] == "list" {
-		fmt.Println("plugins live in", dir+"/plugins")
-		fmt.Println("reload a running server with POST /api/plugins/reload")
-		return 0
-	}
-	fmt.Fprintln(os.Stderr, "usage: tandem plugin [list]")
-	return 2
-}

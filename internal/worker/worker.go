@@ -12,6 +12,7 @@ import (
 
 	"github.com/mherzog4/tandem/internal/board"
 	"github.com/mherzog4/tandem/internal/composer"
+	"github.com/mherzog4/tandem/internal/domainfile"
 	"github.com/mherzog4/tandem/internal/hostlink"
 	"github.com/mherzog4/tandem/internal/model"
 	"github.com/mherzog4/tandem/internal/ptywrap"
@@ -91,6 +92,11 @@ func (m *Manager) Start(meta model.Session) (*Live, error) {
 		pty:       pt,
 		subs:      map[chan Event]struct{}{},
 		hostToken: tok,
+	}
+	if meta.Cwd != "" {
+		if cards, err := domainfile.Load(meta.Cwd); err == nil && len(cards) > 0 {
+			lv.Board.Load(cards)
+		}
 	}
 	lv.redact = redact.New(writerFunc(func(p []byte) (int, error) {
 		lv.mu.Lock()

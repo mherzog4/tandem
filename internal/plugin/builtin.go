@@ -19,6 +19,7 @@ func NewActivityLog() *ActivityLog { return &ActivityLog{} }
 
 func (a *ActivityLog) Manifest() Manifest {
 	return Manifest{
+		API:         APIVersion,
 		Name:        "tandem.activity",
 		Title:       "Activity",
 		Description: "Built-in session activity log.",

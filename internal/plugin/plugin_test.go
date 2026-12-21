@@ -124,7 +124,7 @@ func TestRequiredPluginCannotDisable(t *testing.T) {
 	dir := t.TempDir()
 	pdir := filepath.Join(dir, "core")
 	_ = os.MkdirAll(pdir, 0o700)
-	man := Manifest{Name: "core", Runtime: "http", Entry: "http://127.0.0.1:1", Required: true}
+	man := Manifest{Name: "core", Runtime: "http", Entry: "http://127.0.0.1:1", Version: "1.0.0", Required: true}
 	b, _ := json.Marshal(man)
 	_ = os.WriteFile(filepath.Join(pdir, "plugin.json"), b, 0o600)
 	m := NewManager([]string{dir})

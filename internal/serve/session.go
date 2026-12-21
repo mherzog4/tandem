@@ -78,6 +78,7 @@ func (s *Server) attachHub(live *worker.Live, placeID string) {
 		}
 		b.OnBoardChange = func(cards []board.Card) {
 			live.BroadcastJSON(map[string]any{"type": "board-state", "cards": cards})
+			s.persistSessionDomain(placeID, cards)
 		}
 		b.OnControlSubmit = func(author string) {
 			s.guestSubmit(live, author)
@@ -499,7 +500,9 @@ func (s *Server) handleLocal(h *hub, p access.Principal, conn *websocket.Conn, d
 			return
 		}
 		if h.live.Board.Confirm(msg.ID) {
-			h.live.BroadcastJSON(map[string]any{"type": "board-state", "cards": h.live.Board.Cards()})
+			cards := h.live.Board.Cards()
+			h.live.BroadcastJSON(map[string]any{"type": "board-state", "cards": cards})
+			s.persistSessionDomain(h.placeID, cards)
 		}
 	case "submit":
 		if !running {
