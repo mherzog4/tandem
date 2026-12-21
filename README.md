@@ -5,14 +5,14 @@
 [![Go](https://img.shields.io/github/go-mod/go-version/mherzog4/tandem)](go.mod)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**A shared seat inside the engineer's coding-agent session.** Share a live
-terminal session (Claude Code, Codex, pi, Gemini, Aider, Factory, or any command)
-with a nontechnical stakeholder. They see everything and write straight into
-the prompt that goes to the agent. They cannot run anything. Only the engineer
-submits, approves tool calls, or reaches the shell.
+**A shared workspace for coding-agent sessions.** Run a persistent host on
+your machine: places, inherited instructions and `DOMAIN.md`, invites, and
+roles. Wrap Claude Code, Codex, pi, Gemini, Aider, Factory, or any command
+as isolated sessions. A stakeholder still joins from a browser with no
+install, writes into the prompt, and cannot execute unless you grant it.
 
-Like Tuple, except you pair on the conversation with the agent instead of a
-code editor.
+Classic one-shot pairing (`tandem claude`) is unchanged. The Roam-style
+host is `tandem serve`.
 
 ## Why
 
@@ -106,7 +106,29 @@ need nothing but a browser.
 After installing, `tandem doctor` checks the relay and your terminal before
 your first session.
 
-## Use
+## Host server (places, sessions, roles)
+
+```sh
+tandem serve                 # http://127.0.0.1:8787
+tandem serve status
+tandem serve stop
+```
+
+The first start creates `~/.tandem/data` (mode 0700) and prints an owner
+link. Open it, create a workspace, start a session, and invite people.
+Roles (Admin, Editor, Participant, Viewer, None) are enforced on the host.
+The default session policy is **stakeholder**: a Participant writes the
+prompt; only Admin runs it. Anonymous guest links still work and land as
+Participant.
+
+Sessions can also publish the classic encrypted guest link through the
+relay, so a stakeholder joins exactly as before. The relay still sees
+ciphertext only; the host decrypts and then applies roles.
+
+See [docs/architecture.md](docs/architecture.md), [docs/plugins.md](docs/plugins.md),
+and [docs/roadmap.md](docs/roadmap.md).
+
+## Classic one-shot session
 
 ```sh
 tandem claude          # or codex, aider, gemini, or any command
@@ -329,10 +351,14 @@ Release directly, using zero Actions minutes.
 
 | Doc | Covers |
 |-----|--------|
+| [docs/architecture.md](docs/architecture.md) | Roam-style host: places, roles, workers, plugins |
+| [docs/plugins.md](docs/plugins.md) | plugin manifest and API v1 |
+| [docs/roadmap.md](docs/roadmap.md) | remaining milestones after this foundation |
+| [docs/pivot.md](docs/pivot.md) | why the host is Go and still wraps CLI agents |
 | [docs/protocol.md](docs/protocol.md) | wire protocol and the gated-input guarantee |
 | [docs/compat.md](docs/compat.md) | agent compatibility, `--no-mirror`, dictation |
 | [docs/latency.md](docs/latency.md) | latency targets and how they are measured |
-| [prd.md](prd.md) | product requirements |
+| [prd.md](prd.md) | original pairing requirements (classic path) |
 
 ## Contributing
 

@@ -4,15 +4,19 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project state
 
-Early build. `prd.md` is the source of truth for requirements (FR1–FR24, NFR1–3) and milestones (M0–M3); GitHub issues #1–#26 track the work, one issue per FR-cluster, grouped into milestones M0–M3.
+The classic pairing path (`prd.md`, FR1–FR24) still ships. The product is
+also a persistent Roam-style host: `tandem serve`, places, things, RBAC,
+multi-session workers, and plugins. See `docs/architecture.md` and
+`docs/roadmap.md`.
 
 ## Stack and layout
 
 **Go** (decided in issue #1): `creack/pty` for PTY wrapping (upterm, the PRD's cited prior art, is Go), trivially static cross-compiled binaries (NFR1), stdlib ed25519 for input signing (FR21). Single Go module `github.com/mherzog4/tandem`:
 
-- `cmd/tandem/` — host CLI daemon (PTY wrap, only stdin owner, signing, shutter)
+- `cmd/tandem/` — host CLI (`claude` one-shot wrap, `serve` persistent host)
 - `cmd/relay/` — stateless encrypted-frame relay (WebSocket)
-- `web/` — guest browser client (xterm.js, Composer, Domain Board)
+- `web/` — guest client, host shell (`roam.html`), local session page
+- `internal/serve`, `places`, `access`, `store`, `worker`, `plugin` — host
 
 ## Commands
 

@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tandem</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0d1117; color: #e6edf3; font: 14px system-ui, sans-serif; }
+  #login, #invite { display: none; flex-direction: column; gap: 12px; align-items: center; justify-content: center; height: 100vh; }
+  #login.on, #invite.on { display: flex; }
+  input, select, textarea, button { font: inherit; }
+  input, select, textarea { background: #161b22; color: inherit; border: 1px solid #30363d; border-radius: 6px; padding: 8px 10px; }
+  button { background: #238636; color: #fff; border: 0; border-radius: 6px; padding: 8px 14px; cursor: pointer; }
+  button.ghost { background: #21262d; color: #e6edf3; border: 1px solid #30363d; }
+  button.danger { background: #da3633; }
+  #shell { display: none; height: 100vh; grid-template-columns: 240px 1fr 300px; }
+  #shell.on { display: grid; }
+  #nav { background: #010409; border-right: 1px solid #30363d; overflow: auto; padding: 12px; }
+  #nav h1 { font-size: 15px; margin: 0 0 12px; }
+  .place { padding: 4px 6px; border-radius: 6px; cursor: pointer; }
+  .place:hover, .place.active { background: #21262d; }
+  .place small { color: #8b949e; margin-left: 6px; }
+  #main { overflow: auto; padding: 16px 20px; }
+  #side { background: #010409; border-left: 1px solid #30363d; overflow: auto; padding: 12px; }
+  h2 { margin: 0 0 8px; font-size: 18px; }
+  .muted { color: #8b949e; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+  .card { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 10px 12px; margin: 8px 0; }
+  .err { color: #f85149; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  td, th { text-align: left; padding: 4px 6px; border-bottom: 1px solid #21262d; }
+  #pluginpanel { font-size: 12px; max-height: 220px; overflow: auto; }
+  #pluginpanel pre { white-space: pre-wrap; word-break: break-word; margin: 0; }
+  @media (max-width: 900px) {
+    #shell.on { grid-template-columns: 1fr; grid-template-rows: auto 1fr auto; }
+    #nav, #side { border: 0; border-bottom: 1px solid #30363d; max-height: 30vh; }
+  }
+</style>
+</head>
+<body>
+<div id="login">
+  <h2>Sign in to Tandem</h2>
+  <p class="muted">Paste the owner token or a sign-in token.</p>
+  <input id="token" placeholder="token" size="48">
+  <button id="loginbtn">Sign in</button>
+  <div id="loginerr" class="err"></div>
+</div>
+<div id="invite">
+  <h2>Join this Tandem</h2>
+  <p class="muted">Pick a name. No account needed.</p>
+  <input id="invitename" placeholder="Your name" maxlength="40">
+  <button id="invitebtn">Join</button>
+  <div id="inviteerr" class="err"></div>
+</div>
+<div id="shell">
+  <aside id="nav">
+    <h1>Tandem</h1>
+    <div id="who" class="muted"></div>
+    <div id="tree"></div>
+    <div class="row">
+      <button class="ghost" id="newws">New workspace</button>
+    </div>
+  </aside>
+  <main id="main">
+    <h2 id="title">Home</h2>
+    <p id="blurb" class="muted">Pick a place, or start a session.</p>
+    <div id="placeview"></div>
+  </main>
+  <aside id="side">
+    <h2>Share &amp; roles</h2>
+    <div id="share"></div>
+    <h2>Plugins</h2>
+    <div id="plugins"></div>
+    <div id="pluginpanel"></div>
+  </aside>
+</div>
+<script src="/static/roam.js"></script>
+</body>
+</html>

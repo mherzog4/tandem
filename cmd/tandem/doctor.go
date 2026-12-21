@@ -75,16 +75,20 @@ func doctor(relay string) int {
 // quickstart is the friendly no-args output: what tandem is and how to
 // start, instead of a bare usage line.
 func quickstart() {
-	fmt.Println("tandem — a shared seat inside your coding-agent session.")
+	fmt.Println("tandem — a shared workspace for coding-agent sessions.")
 	fmt.Println()
-	fmt.Println("Start a session and share the link it copies to your clipboard:")
-	fmt.Println("  tandem claude            # or codex, aider, gemini, or any command")
+	fmt.Println("Start a one-shot session and share the link it copies to your clipboard:")
+	fmt.Println("  tandem claude            # or codex, aider, gemini, pi, or any command")
+	fmt.Println()
+	fmt.Println("Or run the persistent host (places, invites, roles, many sessions):")
+	fmt.Println("  tandem serve             # then open the owner link it prints")
 	fmt.Println()
 	fmt.Println("Your stakeholder joins in a browser and types into your prompt live;")
 	fmt.Println("you review, edit if needed, and press Enter like usual. They can't execute anything.")
 	fmt.Println()
 	fmt.Println("Useful flags and commands:")
 	fmt.Println("  tandem doctor            check the relay and terminal before you start")
+	fmt.Println("  tandem serve status      is the host server running?")
 	fmt.Println("  --approve                admit each guest with Ctrl-G (waiting room)")
 	fmt.Println("  --no-mirror              guests compose in a side panel instead of live")
 	fmt.Println("  --no-wait                launch immediately instead of pausing to share")

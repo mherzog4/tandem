@@ -6,6 +6,18 @@ aims for [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **Persistent host (`tandem serve`).** Places tree (Global → workspace →
+  session), inherited things with child override/disable, durable state in
+  `~/.tandem/data`, and a web shell for navigating places and sessions.
+- **Identities, invites, groups, and RBAC** enforced on the host. Invites
+  redeem without an account. Default stakeholder policy keeps Participant
+  compose-only. Anonymous relay guest links still work.
+- **Multi-session workers.** Several wrapped CLI agents run at once, each
+  in its own PTY, with live reconnect and optional relay guest links.
+- **Plugin API v1.** Folder process plugins, HTTP plugins, in-process
+  builtins, and hot reload. Ships `tandem.activity` and `activity-log`.
+
 ## [0.6.0] — 2026-12-18
 
 ### Added

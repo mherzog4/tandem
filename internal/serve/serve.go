@@ -1,0 +1,300 @@
+// Package serve is the persistent host server: places, identities,
+// RBAC, multi-session workers, plugins, and the web app shell. The
+// encrypted relay stays optional ciphertext transport; this process
+// is the authority for auth and roles.
+package serve
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/mherzog4/tandem/internal/access"
+	"github.com/mherzog4/tandem/internal/broker"
+	"github.com/mherzog4/tandem/internal/model"
+	"github.com/mherzog4/tandem/internal/places"
+	"github.com/mherzog4/tandem/internal/plugin"
+	"github.com/mherzog4/tandem/internal/store"
+	"github.com/mherzog4/tandem/internal/worker"
+	"github.com/mherzog4/tandem/web"
+)
+
+// Options configure a Server.
+type Options struct {
+	Addr    string
+	DataDir string
+	Relay   string
+	BaseURL string
+}
+
+// Server is the host daemon.
+type Server struct {
+	opt     Options
+	store   *store.Store
+	workers *worker.Manager
+	plugins *plugin.Manager
+	http    *http.Server
+
+	mu       sync.Mutex
+	hubs     map[string]*hub // session id -> live wiring
+	watchers map[chan []byte]struct{}
+	ownerTok string
+}
+
+type hub struct {
+	live    *worker.Live
+	broker  *broker.Broker
+	placeID string
+	idents  map[string]access.Principal // relay conn -> principal
+	mu      sync.Mutex
+}
+
+// New opens durable state and prepares plugins. Call ListenAndServe to run.
+func New(opt Options) (*Server, error) {
+	if opt.Addr == "" {
+		opt.Addr = "127.0.0.1:8787"
+	}
+	st, ownerTok, err := store.Open(opt.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	if opt.DataDir == "" {
+		opt.DataDir = st.DirPath()
+	}
+	pluginDir := filepath.Join(st.DirPath(), "plugins")
+	if err := os.MkdirAll(pluginDir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := plugin.InstallExample(pluginDir); err != nil {
+		return nil, err
+	}
+	pm := plugin.NewManager([]string{pluginDir}, plugin.NewActivityLog())
+	pm.SetDisabled(st.Snapshot().Disabled)
+	if err := pm.Reload(); err != nil {
+		// A broken optional plugin must not keep the host from starting.
+		fmt.Fprintf(os.Stderr, "tandem serve: plugin reload: %v\n", err)
+	}
+	s := &Server{
+		opt:      opt,
+		store:    st,
+		workers:  worker.NewManager(opt.Relay),
+		plugins:  pm,
+		hubs:     map[string]*hub{},
+		watchers: map[chan []byte]struct{}{},
+		ownerTok: ownerTok,
+	}
+	if s.ownerTok == "" {
+		s.ownerTok = store.OwnerTokenFile(st.DirPath())
+	}
+	return s, nil
+}
+
+// OwnerToken is the bootstrap owner bearer token (also saved on disk).
+func (s *Server) OwnerToken() string { return s.ownerTok }
+
+// DataDir is the private state directory.
+func (s *Server) DataDir() string { return s.store.DirPath() }
+
+// Handler is the HTTP handler (tests use this with httptest).
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, "ok")
+	})
+	mux.HandleFunc("/api/", s.serveAPI)
+	mux.HandleFunc("/ws", s.serveWatch)
+	mux.HandleFunc("/ws/session/", s.serveSessionWS)
+	mux.HandleFunc("/static/", func(w http.ResponseWriter, r *http.Request) {
+		http.StripPrefix("/static/", http.FileServerFS(web.Assets)).ServeHTTP(w, r)
+	})
+	mux.HandleFunc("/session/", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFileFS(w, r, web.Assets, "session.html")
+	})
+	mux.HandleFunc("/invite/", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFileFS(w, r, web.Assets, "roam.html")
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		http.ServeFileFS(w, r, web.Assets, "roam.html")
+	})
+	return mux
+}
+
+// ListenAndServe binds Addr and serves until ctx is cancelled.
+func (s *Server) ListenAndServe(ctx context.Context) error {
+	ln, err := net.Listen("tcp", s.opt.Addr)
+	if err != nil {
+		return err
+	}
+	return s.Serve(ctx, ln)
+}
+
+// Serve serves on ln until ctx is cancelled.
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	s.http = &http.Server{Handler: s.Handler()}
+	_ = s.store.WritePID(os.Getpid())
+	errCh := make(chan error, 1)
+	go func() { errCh <- s.http.Serve(ln) }()
+	select {
+	case <-ctx.Done():
+		shCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = s.http.Shutdown(shCtx)
+		s.Close()
+		return nil
+	case err := <-errCh:
+		s.Close()
+		if err == http.ErrServerClosed {
+			return nil
+		}
+		return err
+	}
+}
+
+// Close stops workers and plugins.
+func (s *Server) Close() {
+	s.workers.CloseAll()
+	s.plugins.Close()
+	s.store.ClearPID()
+}
+
+// AddrHint is the URL a local browser should open.
+func (s *Server) AddrHint() string {
+	if s.opt.BaseURL != "" {
+		return strings.TrimSuffix(s.opt.BaseURL, "/")
+	}
+	return "http://" + s.opt.Addr
+}
+
+func (s *Server) principal(r *http.Request) (access.Principal, error) {
+	tok := bearer(r)
+	if tok == "" {
+		return access.Principal{}, access.ErrUnauthorized
+	}
+	return access.Lookup(s.store.Snapshot(), tok)
+}
+
+func bearer(r *http.Request) string {
+	h := r.Header.Get("Authorization")
+	if strings.HasPrefix(strings.ToLower(h), "bearer ") {
+		return strings.TrimSpace(h[7:])
+	}
+	if c, err := r.Cookie("tandem_token"); err == nil {
+		return c.Value
+	}
+	if t := r.URL.Query().Get("token"); t != "" {
+		return t
+	}
+	return ""
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, status int, err error) {
+	writeJSON(w, status, map[string]string{"error": err.Error()})
+}
+
+func readJSON(r *http.Request, v any) error {
+	defer r.Body.Close()
+	return json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(v)
+}
+
+func (s *Server) notify() {
+	snap := s.publicState(access.Principal{User: model.User{Owner: true}, Subject: "owner"})
+	b, _ := json.Marshal(map[string]any{"type": "state", "state": snap})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for ch := range s.watchers {
+		select {
+		case ch <- b:
+		default:
+		}
+	}
+}
+
+func (s *Server) serveWatch(w http.ResponseWriter, r *http.Request) {
+	p, err := s.principal(r)
+	if err != nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	if err != nil {
+		return
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	ch := make(chan []byte, 8)
+	s.mu.Lock()
+	s.watchers[ch] = struct{}{}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.watchers, ch)
+		s.mu.Unlock()
+	}()
+	hello, _ := json.Marshal(map[string]any{"type": "state", "state": s.publicState(p)})
+	_ = conn.Write(r.Context(), websocket.MessageText, hello)
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case msg := <-ch:
+			// Re-filter per principal so a role change hides places.
+			filtered, _ := json.Marshal(map[string]any{"type": "state", "state": s.publicState(p)})
+			_ = msg
+			if err := conn.Write(r.Context(), websocket.MessageText, filtered); err != nil {
+				return
+			}
+		}
+	}
+}
+
+func (s *Server) publicState(p access.Principal) map[string]any {
+	st := s.store.Snapshot()
+	var placesOut []model.Place
+	for _, pl := range st.Places {
+		if access.Can(st, p, pl.ID, "", model.TickRead) {
+			placesOut = append(placesOut, pl)
+		}
+	}
+	var sessions []model.Session
+	for _, sess := range st.Sessions {
+		if access.Can(st, p, sess.PlaceID, "", model.TickRead) {
+			if lv := s.workers.Get(sess.ID); lv != nil {
+				sess = lv.Status()
+			}
+			sessions = append(sessions, sess)
+		}
+	}
+	return map[string]any{
+		"places":   placesOut,
+		"sessions": sessions,
+		"plugins":  s.plugins.List(),
+		"me": map[string]any{
+			"id": p.User.ID, "name": p.User.Name, "owner": p.User.Owner,
+		},
+	}
+}
+
+func globalID(st model.State) string {
+	if g, ok := places.FromState(st).Global(); ok {
+		return g.ID
+	}
+	return ""
+}
