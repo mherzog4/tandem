@@ -6,7 +6,7 @@ execute) is the thing to protect above all else.
 
 ## Development setup
 
-Requires Go 1.25+. No other toolchain for the core; the browser client is
+Requires Go 1.26+. No other toolchain for the core; the browser client is
 plain vendored JS (no build step).
 
 ```sh
