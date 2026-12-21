@@ -82,6 +82,69 @@ func TestDomainBoardRejectsEscapingWrite(t *testing.T) {
 	}
 }
 
+func TestDomainBoardSharesCanonicalWorkspace(t *testing.T) {
+	ws := t.TempDir()
+	d := NewDomainBoard(func(placeID string) (string, error) { return ws, nil })
+	if _, err := d.Add("p1", board.TypeEvent, "Claim Filed", "a"); err != nil {
+		t.Fatal(err)
+	}
+	snap, _ := d.Read("p1")
+	if _, err := d.Confirm("p1", snap.Cards[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Add("p2", board.TypeEvent, "Claim Denied", "b"); err != nil {
+		t.Fatal(err)
+	}
+	snap, _ = d.Read("p2")
+	var denied string
+	for _, c := range snap.Cards {
+		if c.Text == "Claim Denied" {
+			denied = c.ID
+		}
+	}
+	if denied == "" {
+		t.Fatalf("shared board missing proposal: %+v", snap.Cards)
+	}
+	if _, err := d.Confirm("p2", denied); err != nil {
+		t.Fatal(err)
+	}
+	md, err := os.ReadFile(filepath.Join(ws, "DOMAIN.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(md), "Claim Filed") || !strings.Contains(string(md), "Claim Denied") {
+		t.Fatalf("shared workspace lost a card:\n%s", md)
+	}
+}
+
+func TestDomainBoardSerializesWorkspaceWrites(t *testing.T) {
+	ws := t.TempDir()
+	d := NewDomainBoard(func(string) (string, error) { return ws, nil })
+	if _, err := d.Add("p1", board.TypeTerm, "Alpha", "a"); err != nil {
+		t.Fatal(err)
+	}
+	snap, _ := d.Read("p1")
+	id := snap.Cards[0].ID
+	done := make(chan struct{}, 2)
+	go func() {
+		_, _ = d.Confirm("p1", id)
+		done <- struct{}{}
+	}()
+	go func() {
+		_, _ = d.Alias("p1", id, "AlphaTerm")
+		done <- struct{}{}
+	}()
+	<-done
+	<-done
+	md, err := os.ReadFile(filepath.Join(ws, "DOMAIN.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(md), "Alpha") {
+		t.Fatalf("lost confirmation:\n%s", md)
+	}
+}
+
 func TestDomainBoardLoadsExistingMarkdown(t *testing.T) {
 	ws := t.TempDir()
 	cards := []board.Card{{ID: "e1", Type: board.TypeEvent, Text: "Claim Filed", Author: "m", State: board.StateConfirmed}}

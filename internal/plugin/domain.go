@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -15,9 +16,12 @@ type WorkspaceFunc func(placeID string) (string, error)
 // DomainBoard is the built-in Domain Board plugin. It renders a panel
 // for a place and reads or writes DOMAIN.md inside that place's
 // workspace. Host RBAC is enforced by the server before tools run.
+// Boards are keyed by canonical workspace directory so two places that
+// share a workspace cannot overwrite each other's confirmed cards.
 type DomainBoard struct {
 	mu      sync.Mutex
 	boards  map[string]*board.Board
+	writes  map[string]*sync.Mutex
 	resolve WorkspaceFunc
 }
 
@@ -31,7 +35,11 @@ type Snapshot struct {
 }
 
 func NewDomainBoard(resolve WorkspaceFunc) *DomainBoard {
-	return &DomainBoard{boards: map[string]*board.Board{}, resolve: resolve}
+	return &DomainBoard{
+		boards:  map[string]*board.Board{},
+		writes:  map[string]*sync.Mutex{},
+		resolve: resolve,
+	}
 }
 
 // SetResolver installs the workspace lookup after the host is constructed.
@@ -255,12 +263,13 @@ func (d *DomainBoard) Alias(placeID, id, code string) (Snapshot, error) {
 }
 
 // Replace loads cards into the in-memory board for placeID and writes disk.
+// Proposed cards already on the shared workspace board are kept.
 func (d *DomainBoard) Replace(placeID string, cards []board.Card) (Snapshot, error) {
 	b, _, err := d.board(placeID)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	b.Load(cards)
+	b.Load(MergeCards(cards, proposedOnly(b.Cards())))
 	return d.persist(placeID)
 }
 
@@ -273,15 +282,68 @@ func (d *DomainBoard) Cards(placeID string) ([]board.Card, error) {
 	return b.Cards(), nil
 }
 
+// MergeCards keeps base order and appends extra cards whose IDs are new.
+func MergeCards(base, extra []board.Card) []board.Card {
+	seen := map[string]bool{}
+	out := make([]board.Card, 0, len(base)+len(extra))
+	for _, c := range base {
+		out = append(out, c)
+		seen[c.ID] = true
+	}
+	for _, c := range extra {
+		if c.ID == "" || seen[c.ID] {
+			continue
+		}
+		out = append(out, c)
+		seen[c.ID] = true
+	}
+	return out
+}
+
+func proposedOnly(cards []board.Card) []board.Card {
+	var out []board.Card
+	for _, c := range cards {
+		if c.State == board.StateProposed {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 func (d *DomainBoard) persist(placeID string) (Snapshot, error) {
 	b, dir, err := d.board(placeID)
 	if err != nil {
 		return Snapshot{}, err
 	}
+	unlock := d.lockDir(dir)
+	defer unlock()
 	if _, err := domainfile.WriteConfined(dir, b.Cards()); err != nil {
 		return Snapshot{}, err
 	}
 	return d.Read(placeID)
+}
+
+func (d *DomainBoard) lockDir(dir string) func() {
+	d.mu.Lock()
+	m := d.writes[dir]
+	if m == nil {
+		m = &sync.Mutex{}
+		d.writes[dir] = m
+	}
+	d.mu.Unlock()
+	m.Lock()
+	return m.Unlock
+}
+
+func canonicalWorkspace(dir string) string {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return dir
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		return real
+	}
+	return abs
 }
 
 func (d *DomainBoard) board(placeID string) (*board.Board, string, error) {
@@ -295,12 +357,13 @@ func (d *DomainBoard) board(placeID string) (*board.Board, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+	key := canonicalWorkspace(dir)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if b, ok := d.boards[placeID]; ok {
-		return b, dir, nil
+	if b, ok := d.boards[key]; ok {
+		return b, key, nil
 	}
-	cards, _, err := domainfile.LoadWorkspace(dir)
+	cards, _, err := domainfile.LoadWorkspace(key)
 	if err != nil {
 		return nil, "", err
 	}
@@ -308,6 +371,6 @@ func (d *DomainBoard) board(placeID string) (*board.Board, string, error) {
 	if len(cards) > 0 {
 		b.Load(cards)
 	}
-	d.boards[placeID] = b
-	return b, dir, nil
+	d.boards[key] = b
+	return b, key, nil
 }

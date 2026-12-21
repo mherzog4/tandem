@@ -73,6 +73,9 @@ func (s *Server) attachHub(live *worker.Live, placeID string) {
 		b.Gate = func(from, msgType, author string) bool {
 			return s.allowGuest(h, from, msgType)
 		}
+		b.BoardGate = func(from, msgType, author, cardID string) bool {
+			return s.allowGuestBoard(h, from, msgType, cardID)
+		}
 		b.OnChange = func(text string) {
 			live.BroadcastJSON(map[string]any{"type": "composer-snapshot", "snapshot": live.Doc.Snapshot()})
 		}
@@ -148,7 +151,9 @@ func (s *Server) allowGuest(h *hub, from, msgType string) bool {
 	}
 	st := s.store.Snapshot()
 	switch msgType {
-	case "op", "undo", "board-add", "board-edit", "board-move", "board-del":
+	case "op", "undo", "board-add":
+		return access.Can(st, p, h.placeID, "", model.TickCompose)
+	case "board-edit", "board-move", "board-del":
 		return access.Can(st, p, h.placeID, "", model.TickCompose)
 	case "cursor", "highlight", "react", "rtc":
 		return access.Can(st, p, h.placeID, "", model.TickRead)
@@ -161,6 +166,30 @@ func (s *Server) allowGuest(h *hub, from, msgType string) bool {
 	default:
 		return false
 	}
+}
+
+func (s *Server) allowGuestBoard(h *hub, from, msgType, cardID string) bool {
+	if !s.allowGuest(h, from, msgType) {
+		return false
+	}
+	switch msgType {
+	case "board-edit", "board-move", "board-del":
+		if cardID == "" || h.live == nil {
+			return true
+		}
+		for _, c := range h.live.Board.Cards() {
+			if c.ID == cardID && c.State == board.StateConfirmed {
+				h.mu.Lock()
+				p, ok := h.idents[from]
+				h.mu.Unlock()
+				if !ok {
+					p = access.GuestPrincipal()
+				}
+				return access.Can(s.store.Snapshot(), p, h.placeID, "", model.TickWrite)
+			}
+		}
+	}
+	return true
 }
 
 func (s *Server) guestSubmit(live *worker.Live, author string) {

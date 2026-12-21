@@ -6,8 +6,49 @@ import (
 	"testing"
 	"time"
 
+	"os"
+	"path/filepath"
+
 	"github.com/mherzog4/tandem/internal/model"
 )
+
+func TestStartPreloadsMarkdownOnlyBoard(t *testing.T) {
+	dir := t.TempDir()
+	md := "# Domain model\n\n## Domain Events (process order)\n\n- Claim Filed\n"
+	if err := os.WriteFile(filepath.Join(dir, "DOMAIN.md"), []byte(md), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager("")
+	defer m.CloseAll()
+	lv, err := m.Start(model.Session{ID: "md", Command: []string{"sh", "-c", "sleep 0.2"}, Cwd: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards := lv.Board.Cards()
+	if len(cards) != 1 || cards[0].Text != "Claim Filed" {
+		t.Fatalf("markdown-only preload = %+v", cards)
+	}
+}
+
+func TestStartRejectsEscapingDomainYAML(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "domain.yaml"), []byte("version: 1\nevents:\n  - id: \"x\"\n    name: \"Secret\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "domain.yaml"), filepath.Join(dir, "domain.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager("")
+	defer m.CloseAll()
+	lv, err := m.Start(model.Session{ID: "esc", Command: []string{"sh", "-c", "sleep 0.2"}, Cwd: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lv.Board.Cards()) != 0 {
+		t.Fatalf("escaped yaml was loaded: %+v", lv.Board.Cards())
+	}
+}
 
 func TestStartTwoSessionsIsolated(t *testing.T) {
 	m := NewManager("")

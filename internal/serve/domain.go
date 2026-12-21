@@ -132,6 +132,11 @@ func (s *Server) apiPlaceDomain(w http.ResponseWriter, r *http.Request, p access
 			return
 		}
 		s.syncSessionBoard(placeID, snap.Cards)
+		if s.domain != nil {
+			if merged, err := s.domain.Cards(placeID); err == nil {
+				s.syncSessionBoard(placeID, merged)
+			}
+		}
 		s.plugins.Hook("domain-updated", map[string]any{"placeId": placeID})
 		s.notify()
 		snap.CanWrite = true
@@ -148,9 +153,17 @@ func (s *Server) apiPlaceWorkspace(w http.ResponseWriter, r *http.Request, p acc
 		http.Error(w, "method", http.StatusMethodNotAllowed)
 		return
 	}
-	if !access.Can(st, p, placeID, "", model.TickWrite) {
+	if !access.Can(st, p, placeID, "", model.TickAdmin) {
 		writeErr(w, 403, access.ErrForbidden)
 		return
+	}
+	for _, existing := range st.Things {
+		if existing.PlaceID == placeID && existing.Kind == model.ThingDefaults && existing.Name == "workspace" {
+			if !access.Can(st, p, placeID, existing.ID, model.TickWrite) {
+				writeErr(w, 403, access.ErrForbidden)
+				return
+			}
+		}
 	}
 	var body struct {
 		Path string `json:"path"`
@@ -198,8 +211,19 @@ func (s *Server) syncSessionBoard(placeID string, cards []board.Card) {
 			continue
 		}
 		if lv := s.workers.Get(sess.ID); lv != nil {
-			lv.Board.Load(cards)
-			lv.BroadcastJSON(map[string]any{"type": "board-state", "cards": cards})
+			merged := plugin.MergeCards(cards, proposedCards(lv.Board.Cards()))
+			lv.Board.Load(merged)
+			lv.BroadcastJSON(map[string]any{"type": "board-state", "cards": merged})
 		}
 	}
+}
+
+func proposedCards(cards []board.Card) []board.Card {
+	var out []board.Card
+	for _, c := range cards {
+		if c.State == board.StateProposed {
+			out = append(out, c)
+		}
+	}
+	return out
 }

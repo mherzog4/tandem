@@ -55,62 +55,102 @@ func (m *Manager) InstallGit(rawURL string) (Info, error) {
 }
 
 func (m *Manager) install(fn func(root string) (Manifest, error)) (Info, error) {
+	m.reloadMu.Lock()
+	defer m.reloadMu.Unlock()
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if len(m.dirs) == 0 {
+		m.mu.Unlock()
 		return Info{}, errors.New("no plugin directory")
 	}
 	root := m.dirs[0]
-	m.stopLocked()
+	m.mu.Unlock()
+
 	man, err := fn(root)
 	if err != nil {
-		_ = m.loadLocked()
+		_ = m.reloadUnlocked()
 		return Info{}, err
 	}
-	if err := m.loadLocked(); err != nil {
+	if err := m.reloadUnlocked(); err != nil {
+		_ = rollbackInstall(root, man.Name)
+		_ = m.reloadUnlocked()
 		return Info{}, err
 	}
+	m.mu.Lock()
 	inst := m.loaded[man.Name]
+	m.mu.Unlock()
 	if inst == nil {
+		_ = rollbackInstall(root, man.Name)
+		_ = m.reloadUnlocked()
 		return Info{}, fmt.Errorf("plugin %s did not load", man.Name)
 	}
+	if inst.info.Error != "" || !inst.info.Enabled {
+		_ = rollbackInstall(root, man.Name)
+		_ = m.reloadUnlocked()
+		if inst.info.Error != "" {
+			return Info{}, fmt.Errorf("plugin %s failed to start: %s", man.Name, inst.info.Error)
+		}
+		return Info{}, fmt.Errorf("plugin %s failed to start", man.Name)
+	}
+	_ = os.RemoveAll(backupDir(root, man.Name))
 	return inst.info, nil
+}
+
+func backupDir(root, name string) string {
+	return filepath.Join(root, ".bak-"+name)
+}
+
+func rollbackInstall(root, name string) error {
+	dest := filepath.Join(root, name)
+	bak := backupDir(root, name)
+	_ = os.RemoveAll(dest)
+	if _, err := os.Stat(bak); err == nil {
+		return os.Rename(bak, dest)
+	}
+	return nil
 }
 
 // Remove uninstalls a folder plugin, deletes its confined directory, and
 // reloads. Built-in plugins cannot be removed.
 func (m *Manager) Remove(name string) error {
+	m.reloadMu.Lock()
+	defer m.reloadMu.Unlock()
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	inst, ok := m.loaded[name]
 	if !ok {
+		m.mu.Unlock()
 		return fmt.Errorf("unknown plugin %s", name)
 	}
 	if inst.info.Builtin || ReservedName(name) {
+		m.mu.Unlock()
 		return fmt.Errorf("plugin %s is built-in", name)
 	}
 	if inst.info.Required {
+		m.mu.Unlock()
 		return fmt.Errorf("plugin %s is required", name)
 	}
 	if len(m.dirs) == 0 {
+		m.mu.Unlock()
 		return errors.New("no plugin directory")
 	}
-	m.stopLocked()
-	if err := RemoveInstalled(m.dirs[0], name); err != nil {
-		_ = m.loadLocked()
+	root := m.dirs[0]
+	delete(m.disabled, name)
+	m.mu.Unlock()
+	if err := RemoveInstalled(root, name); err != nil {
+		_ = m.reloadUnlocked()
 		return err
 	}
-	delete(m.disabled, name)
-	return m.loadLocked()
+	return m.reloadUnlocked()
 }
 
 // ReloadOne restarts a single plugin from disk (or the builtin) without
 // requiring a server restart. A missing folder plugin is an error.
 func (m *Manager) ReloadOne(name string) error {
+	m.reloadMu.Lock()
+	defer m.reloadMu.Unlock()
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	inst, ok := m.loaded[name]
 	if !ok {
+		m.mu.Unlock()
 		return fmt.Errorf("unknown plugin %s", name)
 	}
 	if inst.proc != nil {
@@ -120,39 +160,52 @@ func (m *Manager) ReloadOne(name string) error {
 	if inst.builtin != nil {
 		inst.builtin.Close()
 	}
-	if inst.info.Builtin {
-		inst.info.Enabled = !m.disabled[name]
-		inst.info.Error = ""
-		if inst.info.Enabled {
-			inst.builtin.Hook("plugin-loaded", map[string]any{"name": name})
+	disabled := m.disabled[name]
+	builtin := inst.builtin
+	dir := inst.info.Dir
+	isBuiltin := inst.info.Builtin
+	m.mu.Unlock()
+	if isBuiltin {
+		m.mu.Lock()
+		if cur := m.loaded[name]; cur != nil {
+			cur.info.Enabled = !disabled
+			cur.info.Error = ""
+			if cur.info.Enabled && builtin != nil {
+				builtin.Hook("plugin-loaded", map[string]any{"name": name})
+			}
 		}
+		m.mu.Unlock()
 		return nil
 	}
-	if inst.info.Dir == "" {
+	if dir == "" {
 		return fmt.Errorf("plugin %s has no folder", name)
 	}
-	if err := confinedPluginDir(filepath.Dir(inst.info.Dir), inst.info.Dir); err != nil {
+	if err := confinedPluginDir(filepath.Dir(dir), dir); err != nil {
 		return err
 	}
-	man, err := readManifest(inst.info.Dir)
+	man, err := readManifest(dir)
 	if err != nil {
 		return err
 	}
-	info := Info{Manifest: man, Dir: inst.info.Dir, Enabled: !m.disabled[name]}
+	info := Info{Manifest: man, Dir: dir, Enabled: !disabled}
 	next := &instance{info: info}
 	if info.Enabled {
-		if err := m.startLocked(next); err != nil {
+		if err := startInstance(next); err != nil {
 			info.Error = err.Error()
 			info.Enabled = false
 			next.info = info
+			m.mu.Lock()
 			m.loaded[name] = next
+			m.mu.Unlock()
 			if man.Required {
 				return fmt.Errorf("required plugin %s: %w", name, err)
 			}
 			return err
 		}
 	}
+	m.mu.Lock()
 	m.loaded[name] = next
+	m.mu.Unlock()
 	return nil
 }
 
@@ -211,10 +264,15 @@ func InstallFromPath(root, src string) (Manifest, error) {
 	if _, err := readManifest(tmp); err != nil {
 		return Manifest{}, err
 	}
-	if err := os.RemoveAll(dest); err != nil {
-		return Manifest{}, err
+	bak := backupDir(root, man.Name)
+	_ = os.RemoveAll(bak)
+	if _, err := os.Stat(dest); err == nil {
+		if err := os.Rename(dest, bak); err != nil {
+			return Manifest{}, err
+		}
 	}
 	if err := os.Rename(tmp, dest); err != nil {
+		_ = rollbackInstall(root, man.Name)
 		return Manifest{}, err
 	}
 	if err := writeOrigin(dest, Origin{Kind: "path", Source: srcAbs}); err != nil {

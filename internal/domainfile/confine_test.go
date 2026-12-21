@@ -3,6 +3,7 @@ package domainfile
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/mherzog4/tandem/internal/board"
@@ -34,6 +35,39 @@ func TestWriteConfinedStaysInWorkspace(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, MarkdownName)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWriteConfinedClearsLastMarkdownCard(t *testing.T) {
+	dir := t.TempDir()
+	md := RenderMarkdown([]board.Card{{ID: "e1", Type: board.TypeEvent, Text: "Claim Filed", Author: "m", State: board.StateConfirmed}})
+	if err := os.WriteFile(filepath.Join(dir, MarkdownName), []byte(md), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wrote, err := WriteConfined(dir, nil)
+	if err != nil || !wrote {
+		t.Fatalf("wrote=%v err=%v", wrote, err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, MarkdownName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(got), "Claim Filed") {
+		t.Fatalf("deleted card still in DOMAIN.md:\n%s", got)
+	}
+}
+
+func TestLoadWorkspaceRejectsEscapingYAML(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, YAMLName), []byte("version: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, YAMLName), filepath.Join(dir, YAMLName)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadWorkspace(dir); err == nil {
+		t.Fatal("escaping domain.yaml symlink should fail")
 	}
 }
 

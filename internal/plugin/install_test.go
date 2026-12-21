@@ -230,6 +230,72 @@ func TestInstallFromGit(t *testing.T) {
 	}
 }
 
+func TestFailedReplacementRollsBack(t *testing.T) {
+	root := t.TempDir()
+	good := t.TempDir()
+	writeSamplePlugin(t, good, "roll-plug")
+	m := NewManager([]string{root})
+	if err := m.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if _, err := m.InstallPath(good); err != nil {
+		t.Fatal(err)
+	}
+	bad := t.TempDir()
+	writeSamplePlugin(t, bad, "roll-plug")
+	if err := os.WriteFile(filepath.Join(bad, "run"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.InstallPath(bad); err == nil {
+		t.Fatal("failed replacement reported success")
+	}
+	html, err := m.PanelHTML("roll-plug", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if html != "<b>ok</b>" {
+		t.Fatalf("rollback lost working plugin: %q", html)
+	}
+}
+
+func TestHungHelloDoesNotBlockList(t *testing.T) {
+	dir := t.TempDir()
+	pdir := filepath.Join(dir, "hung")
+	if err := os.MkdirAll(pdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	man := Manifest{Name: "hung", Version: "1.0.0", Runtime: "process", Entry: "run"}
+	b, _ := json.Marshal(man)
+	if err := os.WriteFile(filepath.Join(pdir, "plugin.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pdir, "run"), []byte("#!/bin/sh\nsleep 30\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager([]string{dir})
+	done := make(chan struct{})
+	go func() {
+		_ = m.Reload()
+		close(done)
+	}()
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		start := time.Now()
+		_ = m.List()
+		if time.Since(start) > 200*time.Millisecond {
+			t.Fatal("List blocked on plugin hello")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reload did not time out hung hello")
+	}
+	m.Close()
+}
+
 func TestReloadOneAndDisable(t *testing.T) {
 	src := t.TempDir()
 	writeSamplePlugin(t, src, "one-plug")

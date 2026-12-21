@@ -99,7 +99,12 @@ func pluginInstall(dir, src string) int {
 		}
 		payload["url"] = src
 	} else {
-		payload["path"] = src
+		abs, err := resolveInstallPath(src)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		payload["path"] = abs
 	}
 	if body, ok := pluginAPI(dir, http.MethodPost, "/api/plugins/install", payload); ok {
 		var info plugin.Info
@@ -164,6 +169,13 @@ func pluginReloadAll(dir string) int {
 func looksLikeGitURL(s string) bool {
 	s = strings.TrimSpace(s)
 	return strings.Contains(s, "://") || strings.HasPrefix(s, "git@")
+}
+
+func resolveInstallPath(src string) (string, error) {
+	if looksLikeGitURL(src) {
+		return src, nil
+	}
+	return filepath.Abs(src)
 }
 
 func pluginAPI(dir, method, path string, payload any) ([]byte, bool) {

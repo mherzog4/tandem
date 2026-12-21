@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mherzog4/tandem/internal/model"
 	"github.com/mherzog4/tandem/internal/plugin"
 )
 
@@ -163,4 +164,132 @@ func TestDomainWorkspaceConfinement(t *testing.T) {
 		t.Fatalf("escaped %s", got)
 	}
 	_ = s
+}
+
+func TestEditorCannotRebindWorkspace(t *testing.T) {
+	_, hs, tok := startTest(t, "")
+	gid := globalIDFrom(t, hs, tok)
+	editor := redeem(t, hs, tok, gid, "editor", "Ed")
+	resp := api(t, hs, http.MethodPost, "/api/places/"+gid+"/workspace", editor, map[string]any{"path": t.TempDir()})
+	if resp.StatusCode != 403 {
+		t.Fatalf("editor rebind status %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+}
+
+func TestWorkspaceThingGrantIsEnforced(t *testing.T) {
+	s, hs, tok := startTest(t, "")
+	gid := globalIDFrom(t, hs, tok)
+	admin := redeem(t, hs, tok, gid, "admin", "Ada")
+	ws := t.TempDir()
+	decode(t, api(t, hs, http.MethodPost, "/api/places/"+gid+"/workspace", tok, map[string]any{"path": ws}), &map[string]any{})
+	var th model.Thing
+	for _, existing := range s.store.Snapshot().Things {
+		if existing.PlaceID == gid && existing.Kind == model.ThingDefaults && existing.Name == "workspace" {
+			th = existing
+		}
+	}
+	if th.ID == "" {
+		t.Fatal("workspace thing missing")
+	}
+	decode(t, api(t, hs, http.MethodPost, "/api/grants", tok, map[string]any{
+		"placeId": gid, "thingId": th.ID, "subject": "user:" + userID(t, s, "Ada"), "role": "viewer",
+	}), &map[string]any{})
+	resp := api(t, hs, http.MethodPost, "/api/places/"+gid+"/workspace", admin, map[string]any{"path": t.TempDir()})
+	if resp.StatusCode != 403 {
+		t.Fatalf("restricted workspace grant status %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+}
+
+func TestPluginErrorsHiddenFromViewer(t *testing.T) {
+	s, hs, tok := startTest(t, "")
+	gid := globalIDFrom(t, hs, tok)
+	viewer := redeem(t, hs, tok, gid, "viewer", "Vic")
+	pdir := filepath.Join(s.DataDir(), "plugins", "broken-plug")
+	if err := os.MkdirAll(pdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pdir, "plugin.json"), []byte(`{"name":"broken-plug","version":"1.0.0","runtime":"process","entry":"run"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pdir, "run"), []byte("#!/bin/sh\necho boom >&2\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	decode(t, api(t, hs, http.MethodPost, "/api/plugins/reload", tok, map[string]any{}), &[]map[string]any{})
+	var adminList []map[string]any
+	decode(t, api(t, hs, http.MethodGet, "/api/plugins", tok, nil), &adminList)
+	sawErr := false
+	for _, p := range adminList {
+		if p["name"] == "broken-plug" {
+			if err, _ := p["error"].(string); err != "" {
+				sawErr = true
+			}
+		}
+	}
+	if !sawErr {
+		t.Fatal("admin should see the broken plugin error")
+	}
+	var list []map[string]any
+	decode(t, api(t, hs, http.MethodGet, "/api/plugins", viewer, nil), &list)
+	for _, p := range list {
+		if err, _ := p["error"].(string); err != "" {
+			t.Fatalf("viewer saw plugin error %q", err)
+		}
+		if dir, _ := p["dir"].(string); dir != "" {
+			t.Fatalf("viewer saw plugin dir %q", dir)
+		}
+	}
+}
+
+func TestShellDomainEditKeepsLiveProposal(t *testing.T) {
+	s, hs, tok := startTest(t, "")
+	var sess model.Session
+	decode(t, api(t, hs, http.MethodPost, "/api/sessions", tok, map[string]any{
+		"name": "board", "command": []string{"sh", "-c", "sleep 1"},
+	}), &sess)
+	lv := s.workers.Get(sess.ID)
+	if lv == nil {
+		t.Fatal("session missing")
+	}
+	if _, ok := lv.Board.Add("term", "Live Proposal", "Pat"); !ok {
+		t.Fatal("add proposal")
+	}
+	decode(t, api(t, hs, http.MethodPost, "/api/places/"+sess.PlaceID+"/domain", tok, map[string]any{
+		"op": "add", "cardType": "event", "text": "Claim Filed",
+	}), &map[string]any{})
+	found := false
+	for _, c := range lv.Board.Cards() {
+		if c.Text == "Live Proposal" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("shell edit wiped live proposal: %+v", lv.Board.Cards())
+	}
+}
+
+func TestGuestCannotDeleteConfirmedCard(t *testing.T) {
+	s, hs, tok := startTest(t, "")
+	var sess model.Session
+	decode(t, api(t, hs, http.MethodPost, "/api/sessions", tok, map[string]any{
+		"name": "board", "command": []string{"sh", "-c", "sleep 1"},
+	}), &sess)
+	var snap map[string]any
+	decode(t, api(t, hs, http.MethodPost, "/api/places/"+sess.PlaceID+"/domain", tok, map[string]any{
+		"op": "add", "cardType": "event", "text": "Claim Filed",
+	}), &snap)
+	id := snap["cards"].([]any)[0].(map[string]any)["id"].(string)
+	decode(t, api(t, hs, http.MethodPost, "/api/places/"+sess.PlaceID+"/domain", tok, map[string]any{
+		"op": "confirm", "id": id,
+	}), &snap)
+	s.mu.Lock()
+	h := s.hubs[sess.ID]
+	s.mu.Unlock()
+	if h == nil {
+		t.Fatal("hub missing")
+	}
+	if s.allowGuestBoard(h, "guest-conn", "board-del", id) {
+		t.Fatal("guest was allowed to delete a confirmed card")
+	}
 }

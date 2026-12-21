@@ -426,7 +426,14 @@
           const out = await api("/api/plugins/" + encodeURIComponent(p.name) + "/panel/" + encodeURIComponent(panel.id) + place);
           const wrap = document.createElement("div");
           wrap.className = "card";
-          wrap.innerHTML = out.html || "";
+          const frame = document.createElement("iframe");
+          frame.setAttribute("sandbox", "");
+          frame.setAttribute("referrerpolicy", "no-referrer");
+          frame.srcdoc = out.html || "";
+          frame.style.width = "100%";
+          frame.style.border = "0";
+          frame.style.minHeight = "80px";
+          wrap.appendChild(frame);
           panelEl.appendChild(wrap);
         } catch {}
       }

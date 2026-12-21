@@ -19,6 +19,7 @@ func (s *Server) publicPlugins(p access.Principal) []plugin.Info {
 	for _, info := range list {
 		info.Dir = ""
 		info.Source = ""
+		info.Error = ""
 		out = append(out, info)
 	}
 	return out
@@ -140,6 +141,10 @@ func (s *Server) apiPlugin(w http.ResponseWriter, r *http.Request, p access.Prin
 			writeErr(w, 403, access.ErrForbidden)
 			return
 		}
+		if activityPanel(name) && !s.isAdmin(p) {
+			writeErr(w, 403, access.ErrForbidden)
+			return
+		}
 		html, err := s.plugins.PanelHTMLAt(name, parts[2], map[string]any{"placeId": placeID})
 		if err != nil {
 			writeErr(w, 400, err)
@@ -149,6 +154,15 @@ func (s *Server) apiPlugin(w http.ResponseWriter, r *http.Request, p access.Prin
 		return
 	}
 	http.NotFound(w, r)
+}
+
+func activityPanel(name string) bool {
+	return name == "tandem.activity" || name == "activity-log"
+}
+
+func (s *Server) isAdmin(p access.Principal) bool {
+	st := s.store.Snapshot()
+	return p.User.Owner || access.EffectiveRole(st, p, globalID(st), "") == model.RoleAdmin
 }
 
 var errNeedPathOrURL = errString("install needs a folder path or a git URL")

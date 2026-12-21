@@ -251,13 +251,18 @@ func TestEditorCannotOverwriteRestrictedThing(t *testing.T) {
 	resp.Body.Close()
 }
 
-func TestActivityPanelReadableByViewer(t *testing.T) {
+func TestActivityPanelRequiresAdmin(t *testing.T) {
 	_, hs, tok := startTest(t, "")
 	gid := globalIDFrom(t, hs, tok)
 	viewer := redeem(t, hs, tok, gid, "viewer", "Vic")
 	resp := api(t, hs, http.MethodGet, "/api/plugins/tandem.activity/panel/activity?placeId="+gid, viewer, nil)
+	if resp.StatusCode != 403 {
+		t.Fatalf("viewer activity panel status %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	resp = api(t, hs, http.MethodGet, "/api/plugins/tandem.activity/panel/activity?placeId="+gid, tok, nil)
 	if resp.StatusCode != 200 {
-		t.Fatalf("viewer panel status %d", resp.StatusCode)
+		t.Fatalf("admin activity panel status %d", resp.StatusCode)
 	}
 	resp.Body.Close()
 }

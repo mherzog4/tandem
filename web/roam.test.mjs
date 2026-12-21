@@ -49,3 +49,9 @@ test("plugin panels are requested for the current place", () => {
   assert.match(src, /placeId=/);
   assert.match(src, /\/api\/places\/" \+ encodeURIComponent\(placeId\) \+ "\/domain/);
 });
+
+test("plugin panel HTML is rendered in a sandboxed iframe", () => {
+  assert.match(src, /frame\.setAttribute\("sandbox", ""\)/);
+  assert.match(src, /frame\.srcdoc = out\.html/);
+  assert.equal(src.includes("wrap.innerHTML = out.html"), false);
+});

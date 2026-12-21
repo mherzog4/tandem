@@ -94,7 +94,7 @@ func (m *Manager) Start(meta model.Session) (*Live, error) {
 		hostToken: tok,
 	}
 	if meta.Cwd != "" {
-		if cards, err := domainfile.Load(meta.Cwd); err == nil && len(cards) > 0 {
+		if cards, _, err := domainfile.LoadWorkspace(meta.Cwd); err == nil && len(cards) > 0 {
 			lv.Board.Load(cards)
 		}
 	}

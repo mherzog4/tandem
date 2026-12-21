@@ -77,7 +77,9 @@ func WriteConfined(dir string, cards []board.Card) (bool, error) {
 		return false, err
 	}
 	if len(confirmed(cards)) == 0 {
-		if _, err := os.Stat(yamlPath); err != nil {
+		_, yamlErr := os.Stat(yamlPath)
+		_, mdErr := os.Stat(mdPath)
+		if yamlErr != nil && mdErr != nil {
 			return false, nil
 		}
 	}
