@@ -99,7 +99,7 @@ func (b *Broker) ControlID() string {
 // registered relay tab, that tab becomes the holder; otherwise the
 // broker holder is cleared so a relay guest cannot submit, while guests
 // still see who holds control on the host page.
-func (b *Broker) SyncControl(id, author string) {
+func (b *Broker) SyncControl(id, author, desktop string) {
 	b.ctl.mu.Lock()
 	b.ctl.holder = ""
 	for _, t := range b.ctl.tabs {
@@ -111,14 +111,13 @@ func (b *Broker) SyncControl(id, author string) {
 			break
 		}
 	}
-	desk := ""
-	if b.Desktop {
-		desk = b.ctl.hostTab
+	if desktop == "" && b.Desktop {
+		desktop = b.ctl.hostTab
 	}
 	b.ctl.mu.Unlock()
 	msg := map[string]any{"type": "control", "id": id, "author": author}
-	if desk != "" {
-		msg["desktop"] = desk
+	if desktop != "" {
+		msg["desktop"] = desktop
 	}
 	_ = b.link.WriteControl(msg)
 }

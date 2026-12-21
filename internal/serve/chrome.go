@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"strings"
 	"unicode/utf8"
 
@@ -83,6 +84,7 @@ func (h *hub) chromeHello(tabID, author, role, conn string, local, host bool) bo
 		return false
 	}
 	h.tabs[tabID] = chromeTab{id: tabID, author: author, role: role, conn: conn, local: local, host: host}
+	h.tabOrder = append(h.tabOrder, tabID)
 	if host {
 		h.hostTab = tabID
 	}
@@ -98,6 +100,13 @@ func (h *hub) chromeLeave(conn string) {
 			gone = t
 			found = true
 			delete(h.tabs, id)
+			keptOrder := h.tabOrder[:0]
+			for _, tid := range h.tabOrder {
+				if tid != id {
+					keptOrder = append(keptOrder, tid)
+				}
+			}
+			h.tabOrder = keptOrder
 			break
 		}
 	}
@@ -108,6 +117,7 @@ func (h *hub) chromeLeave(conn string) {
 	}
 	if found && h.hostTab == gone.id {
 		h.hostTab = ""
+		h.hostSharing = false
 	}
 	if found {
 		kept := h.requests[:0]
@@ -219,8 +229,9 @@ func (h *hub) grantControl(tabID string) (string, bool) {
 func (h *hub) cycleControl() string {
 	h.mu.Lock()
 	var eligible []chromeTab
-	for _, t := range h.tabs {
-		if CapsFor(t.role, "").HoldControl && !t.host {
+	for _, id := range h.tabOrder {
+		t, ok := h.tabs[id]
+		if ok && CapsFor(t.role, "").HoldControl && !t.host {
 			eligible = append(eligible, t)
 		}
 	}
@@ -295,7 +306,11 @@ func (h *hub) publishChrome() {
 		msg["desktop"] = deskTab
 	}
 	if b != nil {
-		b.SyncControl(id, name)
+		desk := ""
+		if deskOn {
+			desk = deskTab
+		}
+		b.SyncControl(id, name, desk)
 		h.live.BroadcastLocal(msg)
 		return
 	}
@@ -334,11 +349,53 @@ func (s *Server) checkGuard(text string) guard.Verdict {
 }
 
 func submitClassKeys(data string) bool {
-	if strings.ContainsAny(data, "\r\n\x0f\x18\x1a") {
+	for i := 0; i < len(data); i++ {
+		c := data[i]
+		if c == 0x1b {
+			n := guard.EscLen(data[i:])
+			if n < 1 {
+				n = 1
+			}
+			if !harmlessSeq(data[i : i+n]) {
+				return true
+			}
+			i += n - 1
+			continue
+		}
+		if strings.IndexByte("\r\n\x0f\x18\x1a", c) >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// harmlessSeq is deny-by-default: only sequences that cannot submit or
+// switch an agent mode skip the guard. Everything else is submit-class.
+func harmlessSeq(seq string) bool {
+	switch {
+	case len(seq) <= 1:
+		return true
+	case len(seq) == 2:
+		return strings.IndexByte("bfdBFD\x7f", seq[1]) >= 0
+	case seq[1] == 'O':
+		return len(seq) == 3 && strings.IndexByte("ABCDHFPQRS", seq[2]) >= 0
+	case seq[1] != '[':
+		return false
+	case len(seq) == 6 && seq[2] == 'M':
 		return true
 	}
-	// Shift-Tab switches Claude Code's permission mode.
-	return strings.Contains(data, "\x1b[Z")
+	final := seq[len(seq)-1]
+	params := seq[2 : len(seq)-1]
+	if strings.HasPrefix(params, "<") {
+		return (final == 'M' || final == 'm') && strings.Trim(params[1:], "0123456789;") == ""
+	}
+	switch final {
+	case 'A', 'B', 'C', 'D', 'H', 'F':
+		return strings.Trim(params, "0123456789;") == ""
+	case '~':
+		return strings.Trim(params, "0123456789;") == ""
+	}
+	return false
 }
 
 func (s *Server) guardedSubmit(h *hub, author, text string) {
@@ -352,7 +409,7 @@ func (s *Server) guardedSubmit(h *hub, author, text string) {
 		return
 	}
 	h.clearHalt()
-	h.live.Injector.Submit(h.live.Sign.SignRaw("\r"))
+	h.live.SubmitSigned(text)
 	flushed, stats := flushDoc(h.live)
 	h.live.BroadcastJSON(map[string]any{"type": "submitted", "stats": stats, "text": flushed})
 }
@@ -362,19 +419,35 @@ func (s *Server) guardedKeys(h *hub, author, data string) {
 		return
 	}
 	if submitClassKeys(data) {
-		gate := h.live.Doc.Text() + "\n" + data
+		h.mu.Lock()
+		line := h.keyLine.String()
+		h.mu.Unlock()
+		gate := h.live.Doc.Text() + "\n" + line + "\n" + data
 		if v := s.checkGuard(gate); v.Danger {
 			h.publishHalt(chromeHalt{
 				ID: store.NewID(), Author: author, Reason: v.Reason, Kind: "keys", Text: gate, Keys: data,
 			})
 			return
 		}
+		h.mu.Lock()
+		h.keyLine.Reset()
+		h.mu.Unlock()
+	} else {
+		h.mu.Lock()
+		h.keyLine.Feed(data)
+		h.mu.Unlock()
 	}
 	h.live.WriteSigned([]byte(data))
 }
 
 func (s *Server) guardedDesk(h *hub, author, raw string) {
 	if h.desk == nil {
+		return
+	}
+	h.mu.Lock()
+	sharing := h.hostSharing
+	h.mu.Unlock()
+	if !sharing {
 		return
 	}
 	e, err := desktop.Parse(raw)
@@ -415,16 +488,28 @@ func (s *Server) guardedDesk(h *hub, author, raw string) {
 	_ = h.desk.Send(e)
 }
 
-func (s *Server) approveHalt(h *hub) bool {
-	halt := h.clearHalt()
+func (s *Server) approveHalt(h *hub, id string) bool {
+	h.mu.Lock()
+	halt := h.halt
+	h.mu.Unlock()
+	if halt == nil {
+		return false
+	}
+	if id != "" && halt.ID != id {
+		return false
+	}
+	if halt.Kind == "submit" && halt.Text != "" && h.live.Doc.Text() != halt.Text {
+		return false
+	}
+	halt = h.clearHalt()
 	if halt == nil {
 		return false
 	}
 	switch halt.Kind {
 	case "submit":
-		text := h.live.Doc.Text()
+		text := halt.Text
 		if text == "" {
-			text = halt.Text
+			text = h.live.Doc.Text()
 		}
 		if text == "" {
 			return true
@@ -450,8 +535,32 @@ func (h *hub) fanRTC(from, author, to, signal string) {
 	if len(signal) > maxRTCSignal || (to != "*" && !validTabID(to)) {
 		return
 	}
+	h.noteShare(from, signal)
 	msg := map[string]any{"type": "rtc", "from": from, "author": author, "to": to, "signal": signal}
 	h.live.BroadcastJSON(msg)
+}
+
+func (h *hub) noteShare(from, signal string) {
+	var s struct {
+		Kind   string `json:"kind"`
+		Stream string `json:"stream"`
+		Gone   string `json:"gone"`
+		Leave  bool   `json:"leave"`
+	}
+	if json.Unmarshal([]byte(signal), &s) != nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if from != h.hostTab {
+		return
+	}
+	if s.Kind == "screen" && s.Stream != "" {
+		h.hostSharing = true
+	}
+	if s.Gone != "" || s.Leave {
+		h.hostSharing = false
+	}
 }
 
 func roleOf(s *Server, h *hub, p access.Principal) string {

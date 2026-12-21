@@ -3,6 +3,7 @@ package serve
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -94,11 +95,16 @@ func startSession(t *testing.T, hsURL, tok string) model.Session {
 }
 
 func TestICEEndpoint(t *testing.T) {
-	_, hs, _ := startTest(t, "")
+	_, hs, tok := startTest(t, "")
 	resp, err := http.Get(hs.URL + "/ice")
 	if err != nil {
 		t.Fatal(err)
 	}
+	resp.Body.Close()
+	if resp.StatusCode != 401 {
+		t.Fatalf("unauthenticated ice status %d", resp.StatusCode)
+	}
+	resp = api(t, hs, http.MethodGet, "/ice", tok, nil)
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		t.Fatalf("status %d", resp.StatusCode)
@@ -280,4 +286,121 @@ func TestParticipantCannotPassOrOverride(t *testing.T) {
 		t.Fatalf("participant passed control: %v", chrome)
 	}
 	_ = secret
+}
+
+func TestCycleControlUsesStableOrder(t *testing.T) {
+	_, hs, tok := startTest(t, "")
+	gid := globalIDFrom(t, hs, tok)
+	aTok := redeem(t, hs, tok, gid, "participant", "Ana")
+	bTok := redeem(t, hs, tok, gid, "participant", "Bo")
+	sess := startSession(t, hs.URL, tok)
+	admin := dialSession(t, hs.URL, sess.ID, tok)
+	ana := dialSession(t, hs.URL, sess.ID, aTok)
+	bo := dialSession(t, hs.URL, sess.ID, bTok)
+	_ = wsReadUntil(t, admin, func(m map[string]any) bool { return m["type"] == "hello" })
+	_, anaID := tabSecret("cycle-ana-secret-00001")
+	_, boID := tabSecret("cycle-bo-secret-000001")
+	wsSend(t, ana, map[string]any{"type": "hello", "author": "Ana", "token": anaID})
+	wsSend(t, bo, map[string]any{"type": "hello", "author": "Bo", "token": boID})
+	time.Sleep(100 * time.Millisecond)
+
+	wsSend(t, admin, map[string]any{"type": "control-pass"})
+	first := wsReadUntil(t, admin, func(m map[string]any) bool {
+		return m["type"] == "control" && m["id"] != "" && m["id"] != nil
+	})
+	wsSend(t, admin, map[string]any{"type": "control-pass"})
+	second := wsReadUntil(t, admin, func(m map[string]any) bool {
+		return m["type"] == "control" && m["id"] != first["id"]
+	})
+	if first["id"] == second["id"] {
+		t.Fatalf("cycle stuck on %v", first["id"])
+	}
+	if (first["id"] != anaID && first["id"] != boID) || (second["id"] != anaID && second["id"] != boID) {
+		t.Fatalf("cycle holders %v then %v", first["id"], second["id"])
+	}
+}
+
+func TestControlSubmitWritesPrompt(t *testing.T) {
+	_, hs, tok := startTest(t, "")
+	gid := globalIDFrom(t, hs, tok)
+	part := redeem(t, hs, tok, gid, "participant", "Pat")
+	var sess model.Session
+	decode(t, api(t, hs, http.MethodPost, "/api/sessions", tok, map[string]any{
+		"name": "echo", "command": []string{"sh", "-c", "cat"},
+	}), &sess)
+	admin := dialSession(t, hs.URL, sess.ID, tok)
+	guest := dialSession(t, hs.URL, sess.ID, part)
+	_ = wsReadUntil(t, admin, func(m map[string]any) bool { return m["type"] == "hello" })
+	secret, id := tabSecret("submit-tab-secret-0001")
+	wsSend(t, guest, map[string]any{"type": "hello", "author": "Pat", "token": id})
+	wsSend(t, admin, map[string]any{"type": "control-pass", "id": id})
+	_ = wsReadUntil(t, guest, func(m map[string]any) bool { return m["type"] == "control" && m["id"] == id })
+	wsSend(t, guest, map[string]any{
+		"type": "op",
+		"op":   map[string]any{"author": "Pat", "baseRev": 0, "pos": 0, "ins": "hello-control-run"},
+	})
+	time.Sleep(150 * time.Millisecond)
+	wsSend(t, guest, map[string]any{"type": "submit", "token": secret, "author": "Pat"})
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		_, data, err := guest.Read(ctx)
+		cancel()
+		if err != nil {
+			continue
+		}
+		var msg map[string]any
+		if json.Unmarshal(data, &msg) != nil {
+			continue
+		}
+		if msg["type"] == "pty" || msg["type"] == "replay" {
+			raw, _ := msg["data"].(string)
+			plain, err := base64.StdEncoding.DecodeString(raw)
+			if err == nil && strings.Contains(string(plain), "hello-control-run") {
+				return
+			}
+		}
+	}
+	t.Fatal("control submit never wrote the prompt to the terminal")
+}
+
+func TestApproveHaltRequiresMatchingIDAndText(t *testing.T) {
+	_, hs, tok := startTest(t, "")
+	gid := globalIDFrom(t, hs, tok)
+	part := redeem(t, hs, tok, gid, "participant", "Pat")
+	sess := startSession(t, hs.URL, tok)
+	admin := dialSession(t, hs.URL, sess.ID, tok)
+	guest := dialSession(t, hs.URL, sess.ID, part)
+	_ = wsReadUntil(t, admin, func(m map[string]any) bool { return m["type"] == "hello" })
+	secret, id := tabSecret("halt-tab-secret-000001")
+	wsSend(t, guest, map[string]any{"type": "hello", "author": "Pat", "token": id})
+	wsSend(t, admin, map[string]any{"type": "control-pass", "id": id})
+	_ = wsReadUntil(t, guest, func(m map[string]any) bool { return m["type"] == "control" && m["id"] == id })
+	wsSend(t, guest, map[string]any{
+		"type": "op",
+		"op":   map[string]any{"author": "Pat", "baseRev": 0, "pos": 0, "ins": "please rm -rf /"},
+	})
+	time.Sleep(150 * time.Millisecond)
+	wsSend(t, guest, map[string]any{"type": "submit", "token": secret, "author": "Pat"})
+	halt := wsReadUntil(t, admin, func(m map[string]any) bool { return m["type"] == "halted" })
+	haltID, _ := halt["id"].(string)
+	if haltID == "" {
+		t.Fatalf("halt = %v", halt)
+	}
+	wsSend(t, admin, map[string]any{"type": "guard-approve", "id": "not-this-halt"})
+	time.Sleep(150 * time.Millisecond)
+	wsSend(t, guest, map[string]any{
+		"type": "op",
+		"op":   map[string]any{"author": "Pat", "baseRev": 0, "pos": 0, "del": 64, "ins": "echo safe"},
+	})
+	time.Sleep(150 * time.Millisecond)
+	wsSend(t, admin, map[string]any{"type": "guard-approve", "id": haltID})
+	time.Sleep(200 * time.Millisecond)
+	// The halt must still be pending: approval refused a replaced prompt.
+	admin2 := dialSession(t, hs.URL, sess.ID, tok)
+	hello := wsReadUntil(t, admin2, func(m map[string]any) bool { return m["type"] == "hello" })
+	chrome, _ := hello["chrome"].(map[string]any)
+	if chrome["halt"] == nil {
+		t.Fatal("approval ran after the halted prompt was replaced")
+	}
 }

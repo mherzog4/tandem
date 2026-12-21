@@ -65,15 +65,18 @@ type hub struct {
 	connIDs map[*websocket.Conn]string
 	mu      sync.Mutex
 
-	tabs       map[string]chromeTab
-	holder     string
-	holderName string
-	hostTab    string
-	requests   []chromeRequest
-	halt       *chromeHalt
-	desktopOn  bool
-	desk       *desktop.Driver
-	deskLine   guard.LineBuf
+	tabs        map[string]chromeTab
+	tabOrder    []string
+	holder      string
+	holderName  string
+	hostTab     string
+	hostSharing bool
+	requests    []chromeRequest
+	halt        *chromeHalt
+	desktopOn   bool
+	desk        *desktop.Driver
+	deskLine    guard.LineBuf
+	keyLine     guard.LineBuf
 }
 
 // New opens durable state and prepares plugins. Call ListenAndServe to run.
@@ -208,6 +211,10 @@ func (s *Server) Close() {
 var defaultICE = []byte(`[{"urls":"stun:stun.l.google.com:19302"}]`)
 
 func (s *Server) serveICE(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.principal(r); err != nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(parseICE(os.Getenv("TANDEM_ICE_SERVERS")))
 }

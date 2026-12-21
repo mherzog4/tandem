@@ -41,8 +41,13 @@
   let deskTab = "";
 
   const hex = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
+  const canProve = !!(crypto.subtle && crypto.subtle.digest);
   const ctlSecret = hex(crypto.getRandomValues(new Uint8Array(32)));
-  const ctlId = crypto.subtle.digest("SHA-256", new TextEncoder().encode(ctlSecret)).then(hex);
+  const ctlId = canProve
+    ? crypto.subtle.digest("SHA-256", new TextEncoder().encode(ctlSecret)).then(hex)
+    : Promise.resolve("");
+  let myTab = "";
+  ctlId.then((id) => { myTab = id; });
   let helloSent = false;
 
   function applyCaps() {
@@ -54,7 +59,7 @@
     document.getElementById("voicebtn").hidden = !caps.call;
     document.getElementById("cambtn").hidden = !caps.call;
     document.getElementById("screenbtn").hidden = !caps.call;
-    const pending = (chrome.requests || []).some((r) => r.author === name);
+    const pending = (chrome.requests || []).some((r) => r.tab === myTab);
     reqBtn.hidden = !caps.requestControl || iHaveControl;
     reqBtn.disabled = pending;
     reqBtn.textContent = pending ? "requested" : "request control";
@@ -102,9 +107,10 @@
   }
 
   async function announce() {
-    if (helloSent) return;
+    if (helloSent || !canProve) return;
     helloSent = true;
-    send({ type: "hello", author: name, token: await ctlId });
+    myTab = await ctlId;
+    send({ type: "hello", author: name, token: myTab });
   }
 
   function connect() {
@@ -126,6 +132,7 @@
         applyCaps();
         renderChrome();
         announce();
+        if (!canProve) statusEl.textContent = "live · calls and control need HTTPS";
         return;
       }
       if (msg.type === "replay" || msg.type === "pty") {
@@ -165,7 +172,7 @@
     if (c.type === "control") {
       chrome.holder = c.id || "";
       chrome.author = c.author || "";
-      iHaveControl = !!c.id && c.id === (await ctlId);
+      iHaveControl = !!c.id && canProve && c.id === (await ctlId);
       deskTab = c.desktop || "";
       crunBtn.hidden = !iHaveControl;
       document.getElementById("termwrap").classList.toggle("driving", iHaveControl);
@@ -215,8 +222,8 @@
     else send({ type: "control-pass" });
   };
   takeBtn.onclick = () => send({ type: "control-revoke" });
-  guardApprove.onclick = () => send({ type: "guard-approve" });
-  guardReject.onclick = () => send({ type: "guard-reject" });
+  guardApprove.onclick = () => send({ type: "guard-approve", id: chrome.halt && chrome.halt.id });
+  guardReject.onclick = () => send({ type: "guard-reject", id: chrome.halt && chrome.halt.id });
 
   term.onData((data) => {
     if (caps.keys) send({ type: "keys", keys: data });
@@ -436,8 +443,8 @@
     screenBtn.textContent = local.screen ? "🖥 stop sharing" : "🖥 share";
   }
   async function joinCall() {
-    if (inCall || !caps.call) return;
-    const ice = await fetch("/ice").then((r) => r.json(), () => null).catch(() => null);
+    if (inCall || !caps.call || !canProve) return;
+    const ice = await fetch("/ice", { headers: token ? { Authorization: "Bearer " + token } : {} }).then((r) => r.json(), () => null).catch(() => null);
     if (Array.isArray(ice) && ice.length) ICE.iceServers = ice;
     try {
       local.mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });

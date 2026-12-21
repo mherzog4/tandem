@@ -40,3 +40,17 @@ test("a chrome snapshot without halt clears the stale guard banner", () => {
   assert.match(src, /guard-cleared/);
   assert.match(src, /statusEl\.textContent = "live"/);
 });
+
+test("session chrome still connects when SubtleCrypto is unavailable", () => {
+  assert.match(src, /canProve/);
+  assert.match(src, /calls and control need HTTPS/);
+});
+
+test("control requests match the local tab id", () => {
+  assert.match(src, /r\.tab === myTab/);
+});
+
+test("guard approve and reject send the halt id", () => {
+  assert.match(src, /guard-approve", id: chrome\.halt/);
+  assert.match(src, /guard-reject", id: chrome\.halt/);
+});

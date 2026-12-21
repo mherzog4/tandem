@@ -566,7 +566,7 @@ func TestSyncControlGrantsRegisteredTabOnly(t *testing.T) {
 	b.TakeControl()
 	got := make(chan string, 1)
 	b.OnControlSubmit = func(who string) { got <- who }
-	b.SyncControl(id, "m")
+	b.SyncControl(id, "m", "")
 	if b.ControlID() != id || b.ControlHolder() != "m" {
 		t.Fatalf("holder %q id %q", b.ControlHolder(), b.ControlID())
 	}
@@ -579,7 +579,7 @@ func TestSyncControlGrantsRegisteredTabOnly(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("granted submit did not fire")
 	}
-	b.SyncControl("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "local")
+	b.SyncControl("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "local", "")
 	if b.ControlID() != "" {
 		t.Fatal("unregistered local holder must clear the relay grant")
 	}

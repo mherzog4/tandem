@@ -171,6 +171,7 @@ func flushDoc(live *worker.Live) (string, map[string]int) {
 	stats := live.Doc.AuthorStats()
 	cleared := live.Doc.Reset("host")
 	live.BroadcastJSON(map[string]any{"type": "composer-op", "op": cleared})
+	live.BroadcastJSON(map[string]any{"type": "composer-snapshot", "snapshot": live.Doc.Snapshot()})
 	return text, stats
 }
 
@@ -289,6 +290,7 @@ func (s *Server) handleLocal(h *hub, p access.Principal, conn *websocket.Conn, d
 	connID := h.connIDs[conn]
 	h.mu.Unlock()
 	localConn := "local:" + connID
+	running := h.live.Status().Status == "running"
 
 	switch msg.Type {
 	case "hello":
@@ -346,14 +348,23 @@ func (s *Server) handleLocal(h *hub, p access.Principal, conn *websocket.Conn, d
 		if !caps.GuardOverride {
 			return
 		}
-		s.approveHalt(h)
+		s.approveHalt(h, msg.ID)
 	case "guard-reject":
 		if !caps.GuardOverride {
 			return
 		}
+		h.mu.Lock()
+		cur := ""
+		if h.halt != nil {
+			cur = h.halt.ID
+		}
+		h.mu.Unlock()
+		if msg.ID != "" && cur != "" && msg.ID != cur {
+			return
+		}
 		h.clearHalt()
 	case "desk":
-		if !caps.HoldControl || h.desk == nil {
+		if !running || !caps.HoldControl || h.desk == nil {
 			return
 		}
 		tab, ok := h.holdsControl(msg.Token, localConn)
@@ -395,6 +406,9 @@ func (s *Server) handleLocal(h *hub, p access.Principal, conn *websocket.Conn, d
 			h.live.BroadcastJSON(map[string]any{"type": "board-state", "cards": h.live.Board.Cards()})
 		}
 	case "submit":
+		if !running {
+			return
+		}
 		if tab, ok := h.holdsControl(msg.Token, localConn); ok && caps.HoldControl {
 			s.guardedSubmit(h, tab.author, h.live.Doc.Text())
 			return
@@ -412,6 +426,9 @@ func (s *Server) handleLocal(h *hub, p access.Principal, conn *websocket.Conn, d
 	case "keys":
 		if msg.Keys == "" {
 			msg.Keys = msg.Text
+		}
+		if !running {
+			return
 		}
 		if tab, ok := h.holdsControl(msg.Token, localConn); ok && caps.HoldControl {
 			if len(msg.Keys) > maxKeyBurst {
