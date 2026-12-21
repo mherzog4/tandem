@@ -16,7 +16,7 @@ multi-session workers, and plugins. See `docs/architecture.md` and
 - `cmd/tandem/` — host CLI (`claude` one-shot wrap, `serve` persistent host)
 - `cmd/relay/` — stateless encrypted-frame relay (WebSocket)
 - `web/` — guest client, host shell (`roam.html`), local session page
-- `internal/serve`, `places`, `access`, `store`, `worker`, `plugin` — host
+- `internal/serve`, `places`, `access`, `store`, `worker`, `plugin`, `machine`, `term` — host
 
 ## Commands
 

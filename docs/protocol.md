@@ -188,10 +188,29 @@ Watch socket `/ws` (Viewer+ on at least one place):
 |------|-----------|--------|
 | `here` | client → host | announce the place this tab is viewing; ignored if the caller cannot read it |
 | `ping` | client → host | echoed as `pong` |
-| `presence-snapshot` | host → client | RBAC-filtered rosters for readable places and sessions |
+| `presence-snapshot` | host → client | RBAC-filtered rosters for readable places, sessions, and terminals |
 
 `GET /api/places/<id>/presence` and `GET /api/sessions/<id>/presence`
 return the same roster. Callers with `None` receive 403.
+
+## Host terminal socket
+
+Signed-in browsers attach to a persistent place terminal on
+`/ws/terminal/<id>`. After `hello {role, caps, seq, presence}`, the
+host sends `replay` then live `pty` frames with the same sequence
+rules as the session socket. Detach closes the socket; the PTY keeps
+running.
+
+| Type | Who | Effect |
+|------|-----|--------|
+| `keys` | Admin | write bytes to the local or SSH PTY |
+| `resize` | Admin | change PTY window size |
+| `ping` | Viewer+ | echoed as `pong` |
+
+Viewer, Participant, and Editor may read output and presence. They
+cannot send `keys` or `resize`. Guests have no host bearer token and
+cannot open this socket. SSH identity and known_hosts paths are
+Admin-only on `/api/places/<id>/machine` and in thing listings.
 
 ## Stable rooms
 

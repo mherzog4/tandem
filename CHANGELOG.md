@@ -37,6 +37,12 @@ aims for [Semantic Versioning](https://semver.org/).
   Domain Board and writes `DOMAIN.md` in the place workspace. Viewers
   read; Editors and Admins mutate; `None` has no access. Classic
   `tandem claude` Domain Board and relay guest links stay unchanged.
+- **SSH machine places.** An inheritable `machine` thing stores an SSH
+  target with strict host-key checking. Admin-only configuration;
+  non-Admins never see identity or known_hosts paths.
+- **Persistent terminals.** Local and SSH PTYs bound to a place survive
+  browser disconnects. Attach, detach, resize, reconnect catch-up, and
+  presence are on `/ws/terminal/<id>`. Only Admin may execute.
 
 ## [0.6.0] — 2026-12-18
 

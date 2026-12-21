@@ -22,6 +22,7 @@ func fixture() model.State {
 			{ID: "t4", PlaceID: "s", Kind: model.ThingAgent, Name: "default", Content: "", Disabled: true},
 			{ID: "t5", PlaceID: "g", Kind: model.ThingDocument, Name: "notes", Content: "secret notes"},
 			{ID: "t6", PlaceID: "w", Kind: model.ThingDomain, Name: "DOMAIN.md", Content: "# domain"},
+			{ID: "t7", PlaceID: "g", Kind: model.ThingMachine, Name: "default", Content: `{"host":"build.example","user":"deploy"}`},
 		},
 	}
 }
@@ -45,6 +46,10 @@ func TestResolveInheritsAndOverrides(t *testing.T) {
 	dom, ok := got["domain/DOMAIN.md"]
 	if !ok || !dom.Inherited || dom.Content != "# domain" {
 		t.Fatalf("domain = %+v", dom)
+	}
+	mach, ok := got["machine/default"]
+	if !ok || !mach.Inherited {
+		t.Fatalf("machine = %+v", mach)
 	}
 }
 

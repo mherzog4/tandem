@@ -22,6 +22,13 @@ const (
 	ThingAgent        = "agent"
 	ThingEnv          = "env"
 	ThingDefaults     = "defaults"
+	ThingMachine      = "machine"
+)
+
+// Terminal kinds. Local runs a host PTY; SSH runs a remote PTY.
+const (
+	TerminalLocal = "local"
+	TerminalSSH   = "ssh"
 )
 
 // Roles, highest first. None cuts a subject out even when a parent
@@ -67,8 +74,8 @@ type Place struct {
 }
 
 // Thing is one named item living in a place. Configuration kinds
-// (instructions, agent, env, defaults, domain) inherit down the tree
-// unless a child overrides or disables them.
+// (instructions, agent, env, defaults, domain, machine) inherit down
+// the tree unless a child overrides or disables them.
 type Thing struct {
 	ID         string    `json:"id"`
 	PlaceID    string    `json:"placeId"`
@@ -136,18 +143,35 @@ type Session struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
+// Terminal is the durable record of a persistent place terminal. The
+// live PTY is in-memory; this record survives restarts so the tree
+// still lists the terminal after the process has exited.
+type Terminal struct {
+	ID        string    `json:"id"`
+	PlaceID   string    `json:"placeId"`
+	Name      string    `json:"name"`
+	Kind      string    `json:"kind"` // local or ssh
+	Status    string    `json:"status"`
+	Cols      uint16    `json:"cols,omitempty"`
+	Rows      uint16    `json:"rows,omitempty"`
+	ExitCode  int       `json:"exitCode,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
 // State is the whole durable snapshot written to disk.
 type State struct {
-	Version  int       `json:"version"`
-	OwnerID  string    `json:"ownerId"`
-	Places   []Place   `json:"places"`
-	Things   []Thing   `json:"things"`
-	Users    []User    `json:"users"`
-	Groups   []Group   `json:"groups"`
-	Invites  []Invite  `json:"invites"`
-	Grants   []Grant   `json:"grants"`
-	Sessions []Session `json:"sessions"`
-	Disabled []string  `json:"disabledPlugins,omitempty"`
+	Version   int        `json:"version"`
+	OwnerID   string     `json:"ownerId"`
+	Places    []Place    `json:"places"`
+	Things    []Thing    `json:"things"`
+	Users     []User     `json:"users"`
+	Groups    []Group    `json:"groups"`
+	Invites   []Invite   `json:"invites"`
+	Grants    []Grant    `json:"grants"`
+	Sessions  []Session  `json:"sessions"`
+	Terminals []Terminal `json:"terminals,omitempty"`
+	Disabled  []string   `json:"disabledPlugins,omitempty"`
 }
 
 const StateVersion = 1
@@ -186,7 +210,7 @@ func ValidPlaceKind(kind string) bool {
 // ConfigThing reports whether a thing kind inherits down the tree.
 func ConfigThing(kind string) bool {
 	switch kind {
-	case ThingInstructions, ThingDomain, ThingAgent, ThingEnv, ThingDefaults:
+	case ThingInstructions, ThingDomain, ThingAgent, ThingEnv, ThingDefaults, ThingMachine:
 		return true
 	}
 	return false

@@ -104,6 +104,12 @@ func run() int {
 	if argv[0] == "plugin" {
 		return pluginCmd(argv[1:])
 	}
+	if argv[0] == "machine" {
+		return machineCmd(argv[1:])
+	}
+	if argv[0] == "terminal" {
+		return terminalCmd(argv[1:])
+	}
 
 	if *noShare {
 		relay = ""

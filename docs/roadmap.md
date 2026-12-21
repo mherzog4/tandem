@@ -14,10 +14,15 @@ session, RBAC-filtered presence events, multi-tab deduplication, and
 reconnect catch-up tests against the latency targets in
 [latency.md](latency.md).
 
-Slice 4 is implemented: Plugin API v1 install from a local folder or
-git URL, Admin-only lifecycle mutations with hot reload, and a Domain
+Slice 4 (PR #120) is merged: Plugin API v1 install from a local folder
+or git URL, Admin-only lifecycle mutations with hot reload, and a Domain
 Board plugin that reads and writes `DOMAIN.md` inside a place
 workspace.
+
+Slice 5 is implemented: SSH machine places (inheritable `machine`
+things, strict host-key checking) and persistent local or SSH
+terminals with attach, detach, resize, reconnect catch-up, presence,
+and Admin-only execute.
 
 Remaining work, mapped from the gap analysis:
 
@@ -31,11 +36,10 @@ Remaining work, mapped from the gap analysis:
 | M5 Multiplayer session UX | Partial | Host session page now has calls, reader, pass-control, and guard UI; chat mode and @mentions remain |
 | M6 Plugin system | Done | Folder/HTTP/builtin, install from path or git URL, reload/remove |
 | M7 Built-in apps as plugins | Partial | Calls live on the host session page; Domain Board ships as `tandem.domain` |
-| M8 Machines and remote reach | Partial | Relay guest links work; SSH machines remain |
+| M8 Machines and remote reach | Done | Relay guest links plus SSH machine places and persistent terminals |
 | M9 Packaging and docs | Partial | README/architecture/plugins updated; installer copy later |
 
 Suggested next PRs:
 
-1. SSH machine places and persistent terminals.
-2. Chat mode: people talk in the session; the wrapped agent runs only
+1. Chat mode: people talk in the session; the wrapped agent runs only
    when an Admin submits.

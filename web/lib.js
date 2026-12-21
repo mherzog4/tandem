@@ -87,6 +87,12 @@
       passControl: admin,
       guardOverride: admin,
       submit, keys: submit,
+    terminalRead: read,
+    terminalInput: admin,
+    terminalResize: admin,
+    terminalStart: admin,
+    terminalStop: admin,
+    machineConfig: admin,
     };
   }
 

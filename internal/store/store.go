@@ -81,6 +81,7 @@ func Open(dir string) (s *Store, ownerToken string, err error) {
 			s.st.Version = model.StateVersion
 		}
 		s.recoverSessions()
+		s.recoverTerminals()
 		return s, "", nil
 	}
 	tok, err := s.bootstrap()
@@ -154,6 +155,23 @@ func (s *Store) recoverSessions() {
 		if s.st.Sessions[i].Status == "running" {
 			s.st.Sessions[i].Status = "exited"
 			s.st.Sessions[i].UpdatedAt = now
+			changed = true
+		}
+	}
+	if changed {
+		_ = s.persistLocked()
+	}
+}
+
+// recoverTerminals marks previously-running terminals exited: a live
+// PTY cannot survive a host restart.
+func (s *Store) recoverTerminals() {
+	changed := false
+	now := time.Now().UTC()
+	for i := range s.st.Terminals {
+		if s.st.Terminals[i].Status == "running" {
+			s.st.Terminals[i].Status = "exited"
+			s.st.Terminals[i].UpdatedAt = now
 			changed = true
 		}
 	}
@@ -302,6 +320,7 @@ func cloneState(st model.State) model.State {
 		out.Sessions[i] = sess
 		out.Sessions[i].Command = append([]string(nil), sess.Command...)
 	}
+	out.Terminals = append([]model.Terminal(nil), st.Terminals...)
 	out.Disabled = append([]string(nil), st.Disabled...)
 	return out
 }

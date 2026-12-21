@@ -7,6 +7,12 @@ import (
 
 // Caps is the host-session chrome permission set for one role and policy.
 // The web client mirrors this matrix in TandemLib.sessionCaps.
+//
+// Persistent terminals and SSH machines use the same role, with a
+// stricter execute rule: Viewer+ may read terminal output; only Admin
+// may start, stop, type into, or resize a terminal, and only Admin may
+// configure an SSH machine target. Editor open-policy submit does not
+// grant a shell.
 type Caps struct {
 	Read           bool `json:"read"`
 	Reader         bool `json:"reader"`
@@ -18,6 +24,12 @@ type Caps struct {
 	GuardOverride  bool `json:"guardOverride"`
 	Submit         bool `json:"submit"`
 	Keys           bool `json:"keys"`
+	TerminalRead   bool `json:"terminalRead"`
+	TerminalInput  bool `json:"terminalInput"`
+	TerminalResize bool `json:"terminalResize"`
+	TerminalStart  bool `json:"terminalStart"`
+	TerminalStop   bool `json:"terminalStop"`
+	MachineConfig  bool `json:"machineConfig"`
 }
 
 // CapsFor returns the chrome actions role may take under policy.
@@ -45,6 +57,12 @@ func CapsFor(role, policy string) Caps {
 		GuardOverride:  admin,
 		Submit:         submit,
 		Keys:           submit,
+		TerminalRead:   read,
+		TerminalInput:  admin,
+		TerminalResize: admin,
+		TerminalStart:  admin,
+		TerminalStop:   admin,
+		MachineConfig:  admin,
 	}
 }
 

@@ -114,6 +114,8 @@ tandem serve status
 tandem serve stop
 tandem plugin install ./my-plugin
 tandem plugin install https://github.com/example/tandem-plugin.git
+tandem machine set --place <id> --host build.example --user deploy --identity /home/me/.ssh/id_ed25519
+tandem terminal start --place <id>
 ```
 
 The first start creates `~/.tandem/data` (mode 0700) and prints an owner
@@ -127,7 +129,9 @@ call; they cannot take control or override a halt. The shell and
 session page show a live presence roster for places you can read.
 Admins install plugins from a folder or git URL. Each place has a
 Domain Board that writes `DOMAIN.md` in the workspace; Viewers read
-and Editors confirm cards.
+and Editors confirm cards. Admins can attach an SSH machine to a
+place and start persistent local or SSH terminals; Viewers can watch
+a terminal and cannot type into it.
 
 Sessions can also publish the classic encrypted guest link through the
 relay, so a stakeholder joins exactly as before. The relay still sees

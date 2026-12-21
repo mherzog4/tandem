@@ -3,10 +3,10 @@
 
   const TOKEN_KEY = "tandem_host_token";
   let token = localStorage.getItem(TOKEN_KEY) || "";
-  let state = { places: [], sessions: [], plugins: [], me: {} };
+  let state = { places: [], sessions: [], terminals: [], plugins: [], me: {} };
   let current = null;
   let watchWS = null;
-  let presence = { places: {}, sessions: {} };
+  let presence = { places: {}, sessions: {}, terminals: {} };
 
   const $ = (id) => document.getElementById(id);
 
@@ -104,7 +104,7 @@
           if (current) openPlace(current, true);
         }
         if (msg.type === "presence-snapshot") {
-          presence = { places: msg.places || {}, sessions: msg.sessions || {} };
+          presence = { places: msg.places || {}, sessions: msg.sessions || {}, terminals: msg.terminals || {} };
           renderTree();
           renderPresence();
         }
@@ -206,6 +206,9 @@
     }
     view.appendChild(actions);
     renderPresence();
+
+    renderMachine(detail);
+    renderTerminals(id, detail);
 
     const sess = (state.sessions || []).find((s) => s.placeId === id);
     if (sess) {
@@ -519,6 +522,138 @@
   async function mutateDomain(placeId, body) {
     await api("/api/places/" + encodeURIComponent(placeId) + "/domain", { method: "POST", body: JSON.stringify(body) });
     openPlace(placeId);
+  }
+
+  function renderMachine(detail) {
+    const view = $("placeview");
+    const box = document.createElement("div");
+    box.className = "card";
+    const heading = document.createElement("b");
+    heading.textContent = "SSH machine";
+    box.appendChild(heading);
+    const info = document.createElement("div");
+    info.className = "muted";
+    const machine = detail.machine || {};
+    const target = machine.target || {};
+    if (machine.configured) {
+      info.textContent = (target.user || "") + "@" + (target.host || "") + ":" + (target.port || 22) +
+        (target.cwd ? " · " + target.cwd : "") +
+        (machine.inherited ? " · inherited from " + (machine.fromName || "") : "");
+    } else {
+      info.textContent = "No SSH machine on this place. Terminals run locally.";
+    }
+    box.appendChild(info);
+    const caps = detail.caps || TandemLib.sessionCaps(detail.role, detail.place && detail.place.policy);
+    if (caps.machineConfig) {
+      const form = document.createElement("div");
+      form.className = "row";
+      const host = document.createElement("input");
+      host.placeholder = "host";
+      host.value = target.host || "";
+      const port = document.createElement("input");
+      port.placeholder = "port";
+      port.size = 5;
+      port.value = target.port || 22;
+      const user = document.createElement("input");
+      user.placeholder = "user";
+      user.value = target.user || "";
+      const ident = document.createElement("input");
+      ident.placeholder = "identity file (absolute)";
+      ident.size = 24;
+      ident.value = target.identityFile || "";
+      const known = document.createElement("input");
+      known.placeholder = "known_hosts (absolute)";
+      known.size = 24;
+      known.value = target.knownHosts || "";
+      const cwd = document.createElement("input");
+      cwd.placeholder = "cwd";
+      cwd.value = target.cwd || "";
+      const save = document.createElement("button");
+      save.textContent = "Save machine";
+      save.onclick = async () => {
+        await api("/api/places/" + encodeURIComponent(detail.place.id) + "/machine", {
+          method: "PUT",
+          body: JSON.stringify({
+            host: host.value.trim(),
+            port: Number(port.value) || 22,
+            user: user.value.trim(),
+            identityFile: ident.value.trim(),
+            knownHosts: known.value.trim(),
+            cwd: cwd.value.trim(),
+            useAgent: !ident.value.trim(),
+          }),
+        });
+        openPlace(detail.place.id);
+      };
+      const clear = document.createElement("button");
+      clear.className = "ghost";
+      clear.textContent = "Remove machine";
+      clear.onclick = async () => {
+        await api("/api/places/" + encodeURIComponent(detail.place.id) + "/machine", { method: "DELETE" });
+        openPlace(detail.place.id);
+      };
+      form.append(host, port, user, ident, known, cwd, save, clear);
+      box.appendChild(form);
+    }
+    view.appendChild(box);
+  }
+
+  function renderTerminals(placeId, detail) {
+    const view = $("placeview");
+    const box = document.createElement("div");
+    const heading = document.createElement("h3");
+    heading.textContent = "Terminals";
+    box.appendChild(heading);
+    const caps = detail.caps || TandemLib.sessionCaps(detail.role, detail.place && detail.place.policy);
+    const list = (state.terminals || []).filter((tm) => tm.placeId === placeId);
+    if (!list.length) {
+      const empty = document.createElement("p");
+      empty.className = "muted";
+      empty.textContent = "No persistent terminals on this place.";
+      box.appendChild(empty);
+    }
+    list.forEach((tm) => {
+      const card = document.createElement("div");
+      card.className = "card";
+      const line = document.createElement("div");
+      const attached = ((presence.terminals && presence.terminals[tm.id]) || []).map((m) => m.name).filter(Boolean);
+      line.textContent = (tm.name || "terminal") + " · " + (tm.kind || "") + " · " + (tm.status || "") +
+        (attached.length ? " · " + attached.join(", ") : "");
+      card.appendChild(line);
+      const row = document.createElement("div");
+      row.className = "row";
+      if (tm.status === "running") {
+        const open = document.createElement("button");
+        open.textContent = "Attach";
+        open.onclick = () => { location.href = "/terminal/" + tm.id; };
+        row.appendChild(open);
+      }
+      if (caps.terminalStop && tm.status === "running") {
+        const stop = document.createElement("button");
+        stop.className = "danger";
+        stop.textContent = "Close";
+        stop.onclick = async () => {
+          await api("/api/terminals/" + encodeURIComponent(tm.id) + "/stop", { method: "POST", body: "{}" });
+          state = await api("/api/state");
+          openPlace(placeId);
+        };
+        row.appendChild(stop);
+      }
+      card.appendChild(row);
+      box.appendChild(card);
+    });
+    if (caps.terminalStart) {
+      const start = document.createElement("button");
+      start.textContent = "Start terminal";
+      start.onclick = async () => {
+        const name = prompt("Terminal name", "shell") || "shell";
+        await api("/api/terminals", { method: "POST", body: JSON.stringify({ placeId, name, kind: "auto" }) });
+        state = await api("/api/state");
+        openPlace(placeId);
+      };
+      box.appendChild(start);
+    }
+    view.appendChild(box);
   }
 
   boot();

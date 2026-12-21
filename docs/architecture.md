@@ -35,6 +35,7 @@ browser  ──HTTP/WS──►  tandem serve  ──PTY──►  claude / code
 | Durable store | `internal/store` | Atomic JSON snapshot, private data dir |
 | Identity, invites, RBAC | `internal/access` | Tokens, groups, grants, role ticks |
 | Session workers | `internal/worker`, `internal/ptywrap.Start` | One detached PTY per live session |
+| SSH machines + terminals | `internal/machine`, `internal/term` | Inheritable SSH targets; persistent local/SSH PTYs |
 | Plugins | `internal/plugin` | Manifest + process/HTTP/builtin, hot reload |
 | Host server | `internal/serve` | HTTP API, local session WS, relay attach |
 | Classic session | `cmd/tandem` + `internal/broker` | Unchanged one-shot wrap |
@@ -45,9 +46,12 @@ browser  ──HTTP/WS──►  tandem serve  ──PTY──►  claude / code
 - A **workspace** sits under Global or another workspace.
 - A **session** is a place that owns one wrapped CLI worker.
 - **Things** have a kind (`instructions`, `document`, `domain`, `agent`,
-  `env`, `defaults`) and a name. Configuration kinds inherit. A child
-  overrides by writing the same kind+name, or disables the inherited
-  thing. Documents stay in the place where they live.
+  `env`, `defaults`, `machine`) and a name. Configuration kinds inherit.
+  A child overrides by writing the same kind+name, or disables the
+  inherited thing. Documents stay in the place where they live.
+- A **machine** thing stores an SSH target (`host`, `port`, `user`,
+  optional `identityFile`, `knownHosts`, `cwd`, SSH agent). Host-key
+  checking is strict. Only Admin may write or see key paths.
 - The Domain Board still serializes to `DOMAIN.md` in a classic session.
   On the host, a `domain` thing is the inherited form of that model, and
   the `tandem.domain` plugin reads and writes `DOMAIN.md` in the place
@@ -90,6 +94,20 @@ prompt-guard halt.
 The relay never sees bearer tokens or roles. After the host decrypts a
 guest frame it enforces RBAC, then applies the existing broker allowlist.
 
+Persistent terminals are a separate execute surface from agent
+sessions. Viewer and above may read output. Only Admin may start,
+stop, type into, or resize a terminal, or configure an SSH machine.
+Editor open-policy submit does not grant a shell. Guests never reach
+`/api/terminals` or `/ws/terminal/`.
+
+| Role | Read terminal | Start / input / resize / stop | Configure SSH machine |
+|------|---------------|-------------------------------|------------------------|
+| Viewer | yes | no | no |
+| Participant | yes | no | no |
+| Editor | yes | no | no |
+| Admin | yes | yes | yes |
+| None | no | no | no |
+
 ## Sessions
 
 `POST /api/sessions` creates a session place, starts a detached PTY, and
@@ -100,13 +118,25 @@ client resets the terminal, then applies only newer PTY frames. A host
 restart marks previously running sessions exited (the PTY cannot
 survive the process).
 
+## Terminals
+
+`POST /api/terminals` starts a detached PTY bound to a place. If the
+place resolves a `machine` thing, the host dials SSH with
+`golang.org/x/crypto/ssh` (PTY, window-change, keepalives, bounded
+handshake). Otherwise it starts a local shell. Browsers attach at
+`/ws/terminal/<id>`, receive sequenced scrollback, and may detach
+without stopping the PTY. SSH dial never holds the server mutex, so
+an unreachable host cannot stall `/api/state`. A host restart marks
+previously running terminals exited.
+
 ## Presence
 
-The host tracks live sockets per place and per session: signed-in watch
-tabs (`/ws`), local session pages (`/ws/session/<id>`), and attached
-relay guests. Rosters deduplicate by identity and count tabs, so closing
-one tab does not drop a person who still has another tab open. Join,
-leave, tab count, role, and status (`watching` / `in-session`) fan out
+The host tracks live sockets per place, session, and terminal:
+signed-in watch tabs (`/ws`), local session pages (`/ws/session/<id>`),
+attached terminals (`/ws/terminal/<id>`), and relay guests. Rosters
+deduplicate by identity and count tabs, so closing one tab does not
+drop a person who still has another tab open. Join, leave, tab count,
+role, and status (`watching` / `in-session` / `in-terminal`) fan out
 on the watch channel and the session socket. A principal receives
 presence only for places they can read (`Viewer` and above). `None`
 cannot subscribe and receives an empty roster.
@@ -139,6 +169,8 @@ tandem serve --desktop-control
 tandem serve --strict-control
 tandem plugin install <folder-or-git-url>
 tandem plugin list
+tandem machine set --place <id> --host <host> --user <user>
+tandem terminal start --place <id>
 tandem claude                # classic one-shot session (unchanged)
 ```
 
