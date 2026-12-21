@@ -82,6 +82,9 @@ test("sessionCaps: viewer reads, calls, and cannot take control", () => {
   assert.equal(c.passControl, false);
   assert.equal(c.guardOverride, false);
   assert.equal(c.submit, false);
+  assert.equal(c.terminalRead, true);
+  assert.equal(c.terminalInput, false);
+  assert.equal(c.machineConfig, false);
 });
 
 test("sessionCaps: participant requests control; admin passes and overrides", () => {
@@ -94,6 +97,11 @@ test("sessionCaps: participant requests control; admin passes and overrides", ()
   assert.equal(a.passControl, true);
   assert.equal(a.guardOverride, true);
   assert.equal(a.submit, true);
+  assert.equal(a.terminalInput, true);
+  assert.equal(a.machineConfig, true);
+  const eStake = lib.sessionCaps("editor", "stakeholder");
+  assert.equal(eStake.terminalRead, true);
+  assert.equal(eStake.terminalStart, false);
   const e = lib.sessionCaps("editor", "open");
   assert.equal(e.submit, true);
   const none = lib.sessionCaps("none", "stakeholder");

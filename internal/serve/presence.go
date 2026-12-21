@@ -11,37 +11,40 @@ import (
 )
 
 const (
-	presenceWatching  = "watching"
-	presenceInSession = "in-session"
-	kindUser          = "user"
-	kindGuest         = "guest"
+	presenceWatching   = "watching"
+	presenceInSession  = "in-session"
+	presenceInTerminal = "in-terminal"
+	kindUser           = "user"
+	kindGuest          = "guest"
 )
 
 // PresenceMember is one person currently in a place or session.
 // Tabs counts live sockets so closing one tab does not drop a user
 // who still has another tab open.
 type PresenceMember struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Role      string `json:"role"`
-	Kind      string `json:"kind"`
-	Tabs      int    `json:"tabs"`
-	Status    string `json:"status"`
-	PlaceID   string `json:"placeId,omitempty"`
-	SessionID string `json:"sessionId,omitempty"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Role       string `json:"role"`
+	Kind       string `json:"kind"`
+	Tabs       int    `json:"tabs"`
+	Status     string `json:"status"`
+	PlaceID    string `json:"placeId,omitempty"`
+	SessionID  string `json:"sessionId,omitempty"`
+	TerminalID string `json:"terminalId,omitempty"`
 }
 
 type presenceConn struct {
-	id        string
-	subject   string
-	memberID  string
-	name      string
-	role      string
-	kind      string
-	placeID   string
-	sessionID string
-	status    string
-	principal access.Principal
+	id         string
+	subject    string
+	memberID   string
+	name       string
+	role       string
+	kind       string
+	placeID    string
+	sessionID  string
+	terminalID string
+	status     string
+	principal  access.Principal
 }
 
 type presenceState struct {
@@ -146,6 +149,7 @@ func memberFromConn(c *presenceConn, tabs int) PresenceMember {
 	return PresenceMember{
 		ID: c.memberID, Name: c.name, Role: c.role, Kind: c.kind,
 		Tabs: tabs, Status: c.status, PlaceID: c.placeID, SessionID: c.sessionID,
+		TerminalID: c.terminalID,
 	}
 }
 
@@ -178,6 +182,16 @@ func (s *Server) rosterPlace(viewer access.Principal, placeID string) []Presence
 	}
 	return s.collectRoster(st, viewer, func(c presenceConn) bool {
 		return underPlace(st, placeID, c.placeID)
+	}, placeID)
+}
+
+func (s *Server) rosterTerminal(viewer access.Principal, terminalID, placeID string) []PresenceMember {
+	st := s.store.Snapshot()
+	if !access.Can(st, viewer, placeID, "", model.TickRead) {
+		return nil
+	}
+	return s.collectRoster(st, viewer, func(c presenceConn) bool {
+		return c.terminalID == terminalID
 	}, placeID)
 }
 
@@ -226,6 +240,11 @@ func (s *Server) collectRoster(st model.State, viewer access.Principal, keep fun
 			a.m.SessionID = c.sessionID
 			a.m.PlaceID = c.placeID
 		}
+		if c.status == presenceInTerminal {
+			a.m.Status = presenceInTerminal
+			a.m.TerminalID = c.terminalID
+			a.m.PlaceID = c.placeID
+		}
 		if model.Rank(role) > model.Rank(a.m.Role) {
 			a.m.Role = role
 		}
@@ -263,10 +282,18 @@ func (s *Server) presenceSnapshot(viewer access.Principal) map[string]any {
 		}
 		sessionRosters[sess.ID] = s.rosterSession(viewer, sess.ID, sess.PlaceID)
 	}
+	terminalRosters := map[string][]PresenceMember{}
+	for _, tm := range st.Terminals {
+		if !access.Can(st, viewer, tm.PlaceID, "", model.TickRead) {
+			continue
+		}
+		terminalRosters[tm.ID] = s.rosterTerminal(viewer, tm.ID, tm.PlaceID)
+	}
 	return map[string]any{
-		"type":     "presence-snapshot",
-		"places":   placeRosters,
-		"sessions": sessionRosters,
+		"type":      "presence-snapshot",
+		"places":    placeRosters,
+		"sessions":  sessionRosters,
+		"terminals": terminalRosters,
 	}
 }
 

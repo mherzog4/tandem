@@ -70,6 +70,12 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.apiStartSession(w, r, p)
 	case strings.HasPrefix(path, "sessions/"):
 		s.apiSession(w, r, p, strings.TrimPrefix(path, "sessions/"))
+	case path == "terminals" && r.Method == http.MethodGet:
+		writeJSON(w, 200, s.publicState(p)["terminals"])
+	case path == "terminals" && r.Method == http.MethodPost:
+		s.apiStartTerminal(w, r, p)
+	case strings.HasPrefix(path, "terminals/"):
+		s.apiTerminal(w, r, p, strings.TrimPrefix(path, "terminals/"))
 	case path == "plugins" && r.Method == http.MethodGet:
 		writeJSON(w, 200, s.publicPlugins(p))
 	case path == "plugins/reload" && r.Method == http.MethodPost:
@@ -181,12 +187,30 @@ func (s *Server) apiPlace(w http.ResponseWriter, r *http.Request, p access.Princ
 		s.apiPlaceWorkspace(w, r, p, id)
 		return
 	}
+	if len(parts) == 2 && parts[1] == "machine" {
+		s.apiPlaceMachine(w, r, p, id)
+		return
+	}
+	if len(parts) == 2 && parts[1] == "terminals" && r.Method == http.MethodGet {
+		var out []model.Terminal
+		for _, tm := range st.Terminals {
+			if tm.PlaceID != id {
+				continue
+			}
+			if lv := s.terminals.Get(tm.ID); lv != nil {
+				tm = lv.Status()
+			}
+			out = append(out, tm)
+		}
+		writeJSON(w, 200, out)
+		return
+	}
 	if len(parts) == 2 && parts[1] == "things" && r.Method == http.MethodGet {
 		resolved := places.FromState(st).Resolve(id)
 		var out []places.Resolved
 		for _, th := range resolved {
 			if access.Can(st, p, id, th.ID, model.TickRead) {
-				out = append(out, th)
+				out = append(out, redactThing(st, p, id, th))
 			}
 		}
 		writeJSON(w, 200, out)
@@ -215,7 +239,7 @@ func (s *Server) apiPlace(w http.ResponseWriter, r *http.Request, p access.Princ
 		var things []places.Resolved
 		for _, th := range tr.Resolve(id) {
 			if access.Can(st, p, id, th.ID, model.TickRead) {
-				things = append(things, th)
+				things = append(things, redactThing(st, p, id, th))
 			}
 		}
 		writeJSON(w, 200, map[string]any{
@@ -225,6 +249,8 @@ func (s *Server) apiPlace(w http.ResponseWriter, r *http.Request, p access.Princ
 			"things":   things,
 			"role":     access.EffectiveRole(st, p, id, ""),
 			"presence": s.rosterPlace(p, id),
+			"machine":  s.machineView(st, p, id),
+			"caps":     CapsFor(access.EffectiveRole(st, p, id, ""), policyOf(st, id)),
 		})
 	case http.MethodPatch:
 		if !access.Can(st, p, id, "", model.TickAdmin) {
@@ -257,14 +283,25 @@ func (s *Server) apiPlace(w http.ResponseWriter, r *http.Request, p access.Princ
 			writeErr(w, 403, access.ErrForbidden)
 			return
 		}
+		var stopTerms []string
+		if err := s.store.Update(func(st *model.State) error {
+			for _, tm := range st.Terminals {
+				if tm.PlaceID == id {
+					stopTerms = append(stopTerms, tm.ID)
+				}
+			}
+			return places.DeletePlace(st, id)
+		}); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
 		for _, sess := range st.Sessions {
 			if sess.PlaceID == id {
 				s.workers.Stop(sess.ID)
 			}
 		}
-		if err := s.store.Update(func(st *model.State) error { return places.DeletePlace(st, id) }); err != nil {
-			writeErr(w, 400, err)
-			return
+		for _, tid := range stopTerms {
+			s.terminals.Stop(tid)
 		}
 		s.notify()
 		writeJSON(w, 200, map[string]bool{"ok": true})
@@ -287,16 +324,36 @@ func (s *Server) apiPutThing(w http.ResponseWriter, r *http.Request, p access.Pr
 		return
 	}
 	st := s.store.Snapshot()
-	if !access.Can(st, p, body.PlaceID, "", model.TickWrite) {
+	need := model.TickWrite
+	if isMachineKind(body.Kind) {
+		need = model.TickAdmin
+	}
+	if !access.Can(st, p, body.PlaceID, "", need) {
 		writeErr(w, 403, access.ErrForbidden)
 		return
 	}
 	for _, existing := range st.Things {
 		if existing.PlaceID == body.PlaceID && existing.Kind == body.Kind && existing.Name == body.Name {
-			if !access.Can(st, p, body.PlaceID, existing.ID, model.TickWrite) {
+			if !access.Can(st, p, body.PlaceID, existing.ID, need) {
 				writeErr(w, 403, access.ErrForbidden)
 				return
 			}
+		}
+	}
+	if isMachineKind(body.Kind) {
+		target, err := machineParse(body.Content)
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		encoded, err := machineEncode(target)
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		body.Content = encoded
+		if body.Name == "" {
+			body.Name = "default"
 		}
 	}
 	var th model.Thing
@@ -325,7 +382,13 @@ func (s *Server) apiDeleteThing(w http.ResponseWriter, r *http.Request, p access
 		writeErr(w, 404, places.ErrNotFound)
 		return
 	}
-	if !access.Can(st, p, placeID, id, model.TickWrite) {
+	need := model.TickWrite
+	for _, th := range st.Things {
+		if th.ID == id && isMachineKind(th.Kind) {
+			need = model.TickAdmin
+		}
+	}
+	if !access.Can(st, p, placeID, id, need) {
 		writeErr(w, 403, access.ErrForbidden)
 		return
 	}

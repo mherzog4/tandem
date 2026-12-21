@@ -222,6 +222,7 @@ func DeletePlace(st *model.State, id string) error {
 	st.Things = filterThingsPlace(st.Things, id)
 	st.Grants = filterGrantsPlace(st.Grants, id)
 	st.Sessions = filterSessionsPlace(st.Sessions, id)
+	st.Terminals = filterTerminalsPlace(st.Terminals, id)
 	return nil
 }
 
@@ -315,6 +316,16 @@ func filterSessionsPlace(in []model.Session, placeID string) []model.Session {
 	for _, s := range in {
 		if s.PlaceID != placeID {
 			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func filterTerminalsPlace(in []model.Terminal, placeID string) []model.Terminal {
+	out := make([]model.Terminal, 0, len(in))
+	for _, tm := range in {
+		if tm.PlaceID != placeID {
+			out = append(out, tm)
 		}
 	}
 	return out

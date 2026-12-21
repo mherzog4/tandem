@@ -26,6 +26,7 @@ import (
 	"github.com/mherzog4/tandem/internal/places"
 	"github.com/mherzog4/tandem/internal/plugin"
 	"github.com/mherzog4/tandem/internal/store"
+	"github.com/mherzog4/tandem/internal/term"
 	"github.com/mherzog4/tandem/internal/worker"
 	"github.com/mherzog4/tandem/web"
 )
@@ -38,16 +39,18 @@ type Options struct {
 	BaseURL        string
 	DesktopControl bool
 	StrictControl  bool
+	SSHDialTimeout time.Duration
 }
 
 // Server is the host daemon.
 type Server struct {
-	opt     Options
-	store   *store.Store
-	workers *worker.Manager
-	plugins *plugin.Manager
-	domain  *plugin.DomainBoard
-	http    *http.Server
+	opt       Options
+	store     *store.Store
+	workers   *worker.Manager
+	terminals *term.Manager
+	plugins   *plugin.Manager
+	domain    *plugin.DomainBoard
+	http      *http.Server
 
 	mu       sync.Mutex
 	hubs     map[string]*hub // session id -> live wiring
@@ -56,6 +59,8 @@ type Server struct {
 	ownerTok string
 	guard    *guard.Guard
 	desk     *desktop.Driver
+	termWG   sync.WaitGroup
+	closed   bool
 }
 
 type watcher struct {
@@ -117,16 +122,17 @@ func New(opt Options) (*Server, error) {
 		fmt.Fprintf(os.Stderr, "tandem serve: plugin reload: %v\n", err)
 	}
 	s := &Server{
-		opt:      opt,
-		store:    st,
-		workers:  worker.NewManager(opt.Relay),
-		plugins:  pm,
-		domain:   domain,
-		hubs:     map[string]*hub{},
-		watchers: map[*watcher]struct{}{},
-		presence: newPresence(),
-		ownerTok: ownerTok,
-		guard:    guard.New(),
+		opt:       opt,
+		store:     st,
+		workers:   worker.NewManager(opt.Relay),
+		terminals: term.NewManager(term.Options{DialTimeout: opt.SSHDialTimeout}),
+		plugins:   pm,
+		domain:    domain,
+		hubs:      map[string]*hub{},
+		watchers:  map[*watcher]struct{}{},
+		presence:  newPresence(),
+		ownerTok:  ownerTok,
+		guard:     guard.New(),
 	}
 	if opt.DesktopControl {
 		d, err := desktop.Start()
@@ -159,11 +165,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/", s.serveAPI)
 	mux.HandleFunc("/ws", s.serveWatch)
 	mux.HandleFunc("/ws/session/", s.serveSessionWS)
+	mux.HandleFunc("/ws/terminal/", s.serveTerminalWS)
 	mux.HandleFunc("/static/", func(w http.ResponseWriter, r *http.Request) {
 		http.StripPrefix("/static/", http.FileServerFS(web.Assets)).ServeHTTP(w, r)
 	})
 	mux.HandleFunc("/session/", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, web.Assets, "session.html")
+	})
+	mux.HandleFunc("/terminal/", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFileFS(w, r, web.Assets, "terminal.html")
 	})
 	mux.HandleFunc("/invite/", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, web.Assets, "roam.html")
@@ -211,7 +221,12 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 
 // Close stops workers and plugins.
 func (s *Server) Close() {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
 	s.workers.CloseAll()
+	s.terminals.CloseAll()
+	s.termWG.Wait()
 	s.plugins.Close()
 	if s.desk != nil {
 		s.desk.Close()
@@ -482,10 +497,20 @@ func (s *Server) publicState(p access.Principal) map[string]any {
 			sessions = append(sessions, sess)
 		}
 	}
+	var terminals []model.Terminal
+	for _, tm := range st.Terminals {
+		if access.Can(st, p, tm.PlaceID, "", model.TickRead) {
+			if lv := s.terminals.Get(tm.ID); lv != nil {
+				tm = lv.Status()
+			}
+			terminals = append(terminals, tm)
+		}
+	}
 	return map[string]any{
-		"places":   placesOut,
-		"sessions": sessions,
-		"plugins":  s.publicPlugins(p),
+		"places":    placesOut,
+		"sessions":  sessions,
+		"terminals": terminals,
+		"plugins":   s.publicPlugins(p),
 		"me": map[string]any{
 			"id": p.User.ID, "name": p.User.Name, "owner": p.User.Owner,
 			"admin": p.User.Owner || access.EffectiveRole(st, p, globalID(st), "") == model.RoleAdmin,

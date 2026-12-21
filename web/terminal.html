@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tandem terminal</title>
+<link rel="stylesheet" href="/static/vendor/xterm.min.css">
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: #0d1117; color: #e6edf3; font: 14px system-ui, sans-serif; }
+  #bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 6px 10px; background: #161b22; border-bottom: 1px solid #30363d; font-size: 12px; }
+  #bar a { color: #58a6ff; }
+  #term { flex: 1; min-height: 0; padding: 8px; }
+  button { background: #21262d; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+  button[hidden] { display: none; }
+  #stop { background: #da3633; border-color: #f85149; color: #fff; }
+  #status, #role, #roster { color: #8b949e; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <a href="/">← places</a>
+  <span id="status">connecting…</span>
+  <span id="role"></span>
+  <span id="roster"></span>
+  <button id="detach">detach</button>
+  <button id="stop" hidden>close terminal</button>
+</div>
+<div id="term"></div>
+<script src="/static/vendor/xterm.min.js"></script>
+<script src="/static/lib.js"></script>
+<script src="/static/terminal.js"></script>
+</body>
+</html>

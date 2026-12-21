@@ -55,3 +55,12 @@ test("plugin panel HTML is rendered in a sandboxed iframe", () => {
   assert.match(src, /frame\.srcdoc = out\.html/);
   assert.equal(src.includes("wrap.innerHTML = out.html"), false);
 });
+
+test("machine and terminal labels are written with textContent", () => {
+  assert.match(src, /heading\.textContent = "SSH machine"/);
+  assert.match(src, /info\.textContent = \(target\.user/);
+  assert.match(src, /line\.textContent = \(tm\.name/);
+  assert.match(src, /\/api\/places\/" \+ encodeURIComponent\(detail\.place\.id\) \+ "\/machine"/);
+  assert.match(src, /\/api\/terminals/);
+  assert.equal(src.includes("box.innerHTML = \"SSH"), false);
+});
