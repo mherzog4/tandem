@@ -26,6 +26,27 @@ func TestNormalizeBody(t *testing.T) {
 	}
 }
 
+func TestFitSnapshotKeepsNewestUnderBudget(t *testing.T) {
+	msgs := make([]string, 0, 400)
+	for i := 0; i < 400; i++ {
+		msgs = append(msgs, strings.Repeat("x", 4096))
+	}
+	kept, truncated := FitSnapshot(msgs, func(s string) int { return len(s) })
+	if !truncated {
+		t.Fatal("expected truncation")
+	}
+	total := 0
+	for _, s := range kept {
+		total += len(s)
+	}
+	if total > MaxSnapshotBytes {
+		t.Fatalf("snapshot %d exceeds budget", total)
+	}
+	if kept[len(kept)-1] != msgs[len(msgs)-1] {
+		t.Fatal("newest message dropped")
+	}
+}
+
 func TestNormalizeAuthor(t *testing.T) {
 	if NormalizeAuthor("  Pat  ") != "Pat" {
 		t.Fatal("trim author")

@@ -132,7 +132,12 @@
     const ctlId = crypto.subtle.digest("SHA-256", new TextEncoder().encode(ctlSecret)).then(hex);
     let ctlHolder = "", iHaveControl = false, ctlAnnounced = false;
     let deskTab = ""; // host's tab id when the host runs --desktop-control
+    let guestMode = "agent";
     const crun = document.getElementById("crun");
+    function syncGuestControl() {
+      crun.hidden = !iHaveControl || guestMode === "chat";
+      term.options.disableStdin = !iHaveControl || guestMode === "chat";
+    }
     async function onControl(ctrl) {
       if (!ctlAnnounced) {
         ctlAnnounced = true;
@@ -142,11 +147,10 @@
       }
       iHaveControl = !!ctrl.id && ctrl.id === (await ctlId);
       ctlHolder = iHaveControl ? "" : (ctrl.author || "");
-      crun.hidden = !iHaveControl || guestMode === "chat";
+      syncGuestControl();
       // Full remote control: the terminal takes this tab's keyboard and
       // mouse while it holds control (xterm turns clicks and scrolls into
       // the mouse reports the agent's TUI asked for).
-      term.options.disableStdin = !iHaveControl || guestMode === "chat";
       document.getElementById("termwrap").classList.toggle("driving", iHaveControl);
       if (iHaveControl) term.focus();
       deskTab = ctrl.desktop || "";
@@ -665,7 +669,6 @@
     }
 
     let guestChat = { messages: [], seq: 0, mode: "agent" };
-    let guestMode = "agent";
     const guestChatEl = document.getElementById("guestchat");
     const guestChatLog = document.getElementById("guestchatlog");
     const guestChatForm = document.getElementById("guestchatform");
@@ -683,14 +686,17 @@
         guestChatLog.innerHTML = guestChat.messages.map((m) => TandemLib.renderChatLine(m)).join("");
         guestChatLog.scrollTop = guestChatLog.scrollHeight;
       }
-      const run = document.getElementById("crun");
-      if (run && guestMode === "chat") run.hidden = true;
+      syncGuestControl();
     }
     if (guestChatForm) {
       guestChatForm.addEventListener("submit", (e) => {
         e.preventDefault();
         const text = (guestChatInput && guestChatInput.value) || "";
         if (!text.trim()) return;
+        if (TandemLib.chatByteLength(text.trim()) > 4096) {
+          statusEl.textContent = "chat message is too long";
+          return;
+        }
         sendCtrl({ type: "chat", author: name, text });
         guestChatInput.value = "";
       });

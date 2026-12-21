@@ -115,7 +115,6 @@ func (s *Server) attachHub(live *worker.Live, placeID string) {
 			if prevJoin != nil {
 				prevJoin(name)
 			}
-			s.sendGuestChatSnapshot(live)
 		}
 		b.OnRTC = func(from, author, to, signal string) {
 			live.BroadcastLocal(map[string]any{"type": "rtc", "from": from, "author": author, "to": to, "signal": signal})
@@ -133,8 +132,15 @@ func (s *Server) attachHub(live *worker.Live, placeID string) {
 				}
 				p := h.idents[conn]
 				h.mu.Unlock()
+				if !s.guestCanReadChat(h, conn) {
+					if link := live.Link(); link != nil && conn != "" {
+						link.Drop(conn)
+					}
+					return
+				}
 				s.plugins.Hook("guest-joined", map[string]any{"name": name, "session": live.Meta.ID})
 				s.joinRelayPresence(live.Meta.ID, placeID, conn, name, p)
+				s.sendGuestChatSnapshot(live)
 			} else {
 				s.plugins.Hook("guest-left", map[string]any{"name": name, "session": live.Meta.ID})
 				b.Leave(name, conn) // a leaving controller hands control back

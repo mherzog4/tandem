@@ -100,6 +100,10 @@
     };
   }
 
+  function chatByteLength(s) {
+    return new TextEncoder().encode(String(s || "")).length;
+  }
+
   function escapeHtml(s) {
     return String(s == null ? "" : s)
       .replace(/&/g, "&amp;")
@@ -216,7 +220,7 @@
     return next;
   }
 
-  const lib = { FRAME_PTY, FRAME_CTRL, FRAME_REPLAY, b64urlDecode, importKey, sealFrame, openFrame, rebase, diffOp, sessionCaps, mdToHtml, applySessionOutput, escapeHtml, applyChatEvent, renderChatLine };
+  const lib = { FRAME_PTY, FRAME_CTRL, FRAME_REPLAY, b64urlDecode, importKey, sealFrame, openFrame, rebase, diffOp, sessionCaps, mdToHtml, applySessionOutput, escapeHtml, applyChatEvent, renderChatLine, chatByteLength };
   root.TandemLib = lib;
   if (typeof module !== "undefined" && module.exports) module.exports = lib;
 })(typeof globalThis !== "undefined" ? globalThis : this);

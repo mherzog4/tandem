@@ -369,6 +369,46 @@ func TestRelayGuestChatCannotExecute(t *testing.T) {
 	}
 }
 
+func TestChatModeBlocksGuardedGuestKeys(t *testing.T) {
+	s, hs, tok := startTest(t, "")
+	sess := startChatSession(t, hs, tok)
+	live := s.workers.Get(sess.ID)
+	if live == nil {
+		t.Fatal("missing live session")
+	}
+	decode(t, api(t, hs, http.MethodPost, "/api/sessions/"+sess.ID+"/mode", tok, map[string]any{"mode": "chat"}), &map[string]any{})
+	s.mu.Lock()
+	h := s.hubs[sess.ID]
+	s.mu.Unlock()
+	if h == nil {
+		t.Fatal("missing hub")
+	}
+	marker := "CHAT-GUARD-KEYS-LEAK"
+	s.guardedKeys(h, "marcus", marker+"\n")
+	s.guardedSubmit(h, "marcus", marker)
+	time.Sleep(300 * time.Millisecond)
+	if strings.Contains(string(live.Scrollback()), marker) {
+		t.Fatalf("chat mode still accepted guarded guest input: %q", live.Scrollback())
+	}
+}
+
+func TestSavedChatReadableAfterSessionStops(t *testing.T) {
+	_, hs, tok := startTest(t, "")
+	sess := startChatSession(t, hs, tok)
+	decode(t, api(t, hs, http.MethodPost, "/api/sessions/"+sess.ID+"/chat", tok, map[string]any{"text": "saved after stop"}), &model.ChatMessage{})
+	resp := api(t, hs, http.MethodPost, "/api/sessions/"+sess.ID+"/stop", tok, map[string]any{})
+	if resp.StatusCode != 200 {
+		t.Fatalf("stop %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	var hist map[string]any
+	decode(t, api(t, hs, http.MethodGet, "/api/sessions/"+sess.ID+"/chat", tok, nil), &hist)
+	raw, _ := json.Marshal(hist["messages"])
+	if !strings.Contains(string(raw), "saved after stop") {
+		t.Fatalf("stopped session lost chat: %s", raw)
+	}
+}
+
 func TestChatCapsOnHello(t *testing.T) {
 	_, hs, tok := startTest(t, "")
 	gid := globalIDFrom(t, hs, tok)

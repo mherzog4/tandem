@@ -28,6 +28,8 @@ test("session page ships chat mode chrome", () => {
   assert.match(src, /type: "chat"/);
   assert.match(src, /type: "chat-mode"/);
   assert.match(src, /type: "chat-send"/);
+  assert.match(src, /loadSavedChat/);
+  assert.match(src, /chatByteLength/);
   assert.equal(src.includes("chatLog.innerHTML = chatState.messages.map"), true);
   assert.equal(src.includes("chatbody\").textContent"), false);
 });

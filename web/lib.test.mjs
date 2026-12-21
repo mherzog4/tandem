@@ -141,6 +141,12 @@ test("chat rendering escapes author, role, and body", () => {
   assert.match(html, /data-id="m1"/);
 });
 
+test("chatByteLength counts UTF-8 bytes, not UTF-16 units", () => {
+  assert.equal(lib.chatByteLength("abc"), 3);
+  assert.equal(lib.chatByteLength("あ"), 3);
+  assert.equal(lib.chatByteLength("あ".repeat(1500)) > 4096, true);
+});
+
 test("applyChatEvent resets on snapshot and ignores stale seq", () => {
   let st = lib.applyChatEvent({ messages: [{ seq: 1, body: "old" }], seq: 1, mode: "agent" }, {
     type: "chat-snapshot", seq: 2, mode: "chat",

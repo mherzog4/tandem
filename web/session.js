@@ -164,12 +164,26 @@
     });
   }
 
+  async function loadSavedChat() {
+    try {
+      const headers = token ? { Authorization: "Bearer " + token } : {};
+      const res = await fetch("/api/sessions/" + encodeURIComponent(id) + "/chat", { headers });
+      if (!res.ok) return;
+      const data = await res.json();
+      applyChat({ type: "chat-snapshot", mode: data.mode, seq: data.seq, messages: data.messages || [] });
+    } catch { /* history stays empty until the socket catches up */ }
+  }
+
   function connect() {
     const proto = location.protocol === "https:" ? "wss" : "ws";
     lastSeq = 0;
     ws = new WebSocket(proto + "://" + location.host + "/ws/session/" + encodeURIComponent(id) + "?token=" + encodeURIComponent(token));
     ws.onopen = () => { statusEl.textContent = "live"; helloSent = false; };
-    ws.onclose = () => { statusEl.textContent = "disconnected"; setTimeout(connect, 1000); };
+    ws.onclose = () => {
+      statusEl.textContent = "disconnected";
+      loadSavedChat();
+      setTimeout(connect, 1000);
+    };
     ws.onmessage = (ev) => {
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
@@ -284,6 +298,10 @@
     if (!caps.chatPost) return;
     const text = chatInput.value;
     if (!text.trim()) return;
+    if (TandemLib.chatByteLength(text.trim()) > 4096) {
+      statusEl.textContent = "chat message is too long";
+      return;
+    }
     send({ type: "chat", text });
     chatInput.value = "";
   });
@@ -606,5 +624,6 @@
   }
 
   applyCaps();
+  loadSavedChat();
   connect();
 })();

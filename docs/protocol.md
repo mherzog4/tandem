@@ -189,7 +189,10 @@ Session `hello` includes `presence` (session + place rosters), the
 current PTY `seq`, the session `mode`, and `chatSeq`. After `hello`
 the host sends `chat-snapshot {mode, seq, messages}`. A reconnecting
 client replaces its chat log from the snapshot and ignores live
-`chat` frames whose `seq` is not newer. Replay and `pty` events carry
+`chat` frames whose `seq` is not newer. Relay guest snapshots keep
+the newest lines that fit in 1 MiB so a join cannot exceed the
+relay frame limit. Signed-in pages can also read the full log from
+`GET /api/sessions/<id>/chat` after a host restart. Replay and `pty` events carry
 `seq`. A reconnecting client resets on `replay` and ignores `pty`
 frames whose `seq` is not newer.
 

@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -68,6 +69,21 @@ func (s *Server) chatSnapshot(sessionID string) map[string]any {
 		"type": "chat-snapshot", "mode": s.modeOf(sessionID),
 		"seq": seq, "messages": msgs,
 	}
+}
+
+func (s *Server) chatSnapshotRelay(sessionID string) map[string]any {
+	snap := s.chatSnapshot(sessionID)
+	msgs, _ := snap["messages"].([]model.ChatMessage)
+	kept, truncated := chat.FitSnapshot(msgs, func(m model.ChatMessage) int {
+		b, err := json.Marshal(m)
+		if err != nil {
+			return len(m.Body) + 128
+		}
+		return len(b)
+	})
+	snap["messages"] = kept
+	snap["truncated"] = truncated
+	return snap
 }
 
 func (s *Server) appendChat(sessionID, author, role, body string) (model.ChatMessage, error) {
@@ -186,12 +202,22 @@ func (s *Server) guestPostChat(h *hub, from, author, body string) bool {
 	return true
 }
 
+func (s *Server) guestCanReadChat(h *hub, conn string) bool {
+	h.mu.Lock()
+	p, ok := h.idents[conn]
+	h.mu.Unlock()
+	if !ok {
+		p = access.GuestPrincipal()
+	}
+	return access.Can(s.store.Snapshot(), p, h.placeID, "", model.TickRead)
+}
+
 func (s *Server) sendGuestChatSnapshot(live *worker.Live) {
 	link := live.Link()
 	if link == nil {
 		return
 	}
-	_ = link.WriteControl(s.chatSnapshot(live.Meta.ID))
+	_ = link.WriteControl(s.chatSnapshotRelay(live.Meta.ID))
 }
 
 func (s *Server) chatModeBlocksLocal(h *hub, p access.Principal) bool {
