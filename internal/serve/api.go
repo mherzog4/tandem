@@ -283,19 +283,25 @@ func (s *Server) apiPlace(w http.ResponseWriter, r *http.Request, p access.Princ
 			writeErr(w, 403, access.ErrForbidden)
 			return
 		}
+		var stopTerms []string
+		if err := s.store.Update(func(st *model.State) error {
+			for _, tm := range st.Terminals {
+				if tm.PlaceID == id {
+					stopTerms = append(stopTerms, tm.ID)
+				}
+			}
+			return places.DeletePlace(st, id)
+		}); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
 		for _, sess := range st.Sessions {
 			if sess.PlaceID == id {
 				s.workers.Stop(sess.ID)
 			}
 		}
-		for _, tm := range st.Terminals {
-			if tm.PlaceID == id {
-				s.terminals.Stop(tm.ID)
-			}
-		}
-		if err := s.store.Update(func(st *model.State) error { return places.DeletePlace(st, id) }); err != nil {
-			writeErr(w, 400, err)
-			return
+		for _, tid := range stopTerms {
+			s.terminals.Stop(tid)
 		}
 		s.notify()
 		writeJSON(w, 200, map[string]bool{"ok": true})

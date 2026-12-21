@@ -28,14 +28,21 @@ func (s *Server) apiPlaceMachine(w http.ResponseWriter, r *http.Request, p acces
 }
 
 func (s *Server) machineView(st model.State, p access.Principal, placeID string) map[string]any {
-	th, target, ok := resolveMachine(st, placeID)
+	th, target, configured, err := resolveMachine(st, placeID)
+	if th.ID != "" && !access.Can(st, p, placeID, th.ID, model.TickRead) {
+		return map[string]any{"configured": false, "canConfig": false}
+	}
 	admin := access.Can(st, p, placeID, th.ID, model.TickAdmin)
+	ok := configured && err == nil
 	out := map[string]any{
 		"configured": ok,
 		"inherited":  th.Inherited,
 		"fromPlace":  th.FromPlace,
 		"fromName":   th.FromName,
 		"canConfig":  admin,
+	}
+	if configured && err != nil && admin {
+		out["error"] = err.Error()
 	}
 	if !ok {
 		return out
@@ -51,7 +58,7 @@ func (s *Server) machineView(st model.State, p access.Principal, placeID string)
 
 func (s *Server) putMachine(w http.ResponseWriter, r *http.Request, p access.Principal, placeID string) {
 	st := s.store.Snapshot()
-	th, _, _ := resolveMachine(st, placeID)
+	th, _, _, _ := resolveMachine(st, placeID)
 	thingID := ""
 	if th.PlaceID == placeID {
 		thingID = th.ID
@@ -109,18 +116,21 @@ func (s *Server) deleteMachine(w http.ResponseWriter, r *http.Request, p access.
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
-func resolveMachine(st model.State, placeID string) (places.Resolved, machine.Target, bool) {
+// resolveMachine returns the machine thing in effect at placeID.
+// configured is true when a machine thing exists, even if its content
+// no longer validates. err is set only for that invalid configured case.
+func resolveMachine(st model.State, placeID string) (places.Resolved, machine.Target, bool, error) {
 	for _, th := range places.FromState(st).Resolve(placeID) {
 		if th.Kind != model.ThingMachine || th.Name != machine.DefaultName {
 			continue
 		}
 		target, err := machine.Parse(th.Content)
 		if err != nil {
-			return th, machine.Target{}, false
+			return th, machine.Target{}, true, err
 		}
-		return th, target, true
+		return th, target, true, nil
 	}
-	return places.Resolved{}, machine.Target{}, false
+	return places.Resolved{}, machine.Target{}, false, nil
 }
 
 func redactThing(st model.State, p access.Principal, placeID string, th places.Resolved) places.Resolved {

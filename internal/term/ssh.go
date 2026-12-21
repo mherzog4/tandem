@@ -58,8 +58,20 @@ func dialSSH(t machine.Target, cols, rows uint16, timeout time.Duration) (Stream
 		_ = conn.Close()
 		return nil, fmt.Errorf("ssh handshake: %w", err)
 	}
-	_ = conn.SetDeadline(time.Time{})
+	// Keep the startup deadline through channel, PTY, and shell setup.
+	// A server that authenticates and then stalls must not hang start.
+	_ = conn.SetDeadline(deadline)
 	client := ssh.NewClient(sshConn, chans, reqs)
+
+	setupDone := make(chan struct{})
+	defer close(setupDone)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-setupDone:
+		}
+	}()
 
 	session, err := client.NewSession()
 	if err != nil {
@@ -88,12 +100,8 @@ func dialSSH(t machine.Target, cols, rows uint16, timeout time.Duration) (Stream
 		_ = client.Close()
 		return nil, err
 	}
-	stderr, err := session.StderrPipe()
-	if err != nil {
-		_ = session.Close()
-		_ = client.Close()
-		return nil, err
-	}
+	// A PTY merges stderr into the terminal stream. A separate
+	// StderrPipe never sees EOF on some servers and would pin readLoop.
 	if err := session.Shell(); err != nil {
 		_ = session.Close()
 		_ = client.Close()
@@ -102,6 +110,7 @@ func dialSSH(t machine.Target, cols, rows uint16, timeout time.Duration) (Stream
 	if t.Cwd != "" {
 		_, _ = io.WriteString(stdin, "cd -- "+shellQuote(t.Cwd)+"\n")
 	}
+	_ = conn.SetDeadline(time.Time{})
 
 	s := &sshStream{
 		client:  client,
@@ -110,7 +119,7 @@ func dialSSH(t machine.Target, cols, rows uint16, timeout time.Duration) (Stream
 		out:     make(chan []byte, 64),
 		done:    make(chan struct{}),
 	}
-	go s.readLoop(stdout, stderr)
+	go s.readLoop(stdout)
 	go s.keepalive()
 	return s, nil
 }
@@ -170,32 +179,24 @@ func sshClientConfig(t machine.Target, timeout time.Duration) (*ssh.ClientConfig
 	}, agentConn, nil
 }
 
-func (s *sshStream) readLoop(stdout, stderr io.Reader) {
+func (s *sshStream) readLoop(stdout io.Reader) {
 	defer close(s.done)
 	defer close(s.out)
-	var wg sync.WaitGroup
-	copyOut := func(r io.Reader) {
-		defer wg.Done()
-		buf := make([]byte, 4096)
-		for {
-			n, err := r.Read(buf)
-			if n > 0 {
-				chunk := make([]byte, n)
-				copy(chunk, buf[:n])
-				select {
-				case s.out <- chunk:
-				default:
-				}
-			}
-			if err != nil {
-				return
+	buf := make([]byte, 4096)
+	for {
+		n, err := stdout.Read(buf)
+		if n > 0 {
+			chunk := make([]byte, n)
+			copy(chunk, buf[:n])
+			select {
+			case s.out <- chunk:
+			default:
 			}
 		}
+		if err != nil {
+			break
+		}
 	}
-	wg.Add(2)
-	go copyOut(stdout)
-	go copyOut(stderr)
-	wg.Wait()
 	err := s.session.Wait()
 	s.mu.Lock()
 	s.waitErr = err
@@ -206,7 +207,22 @@ func (s *sshStream) readLoop(stdout, stderr io.Reader) {
 	} else {
 		s.exitCode = -1
 	}
+	sess := s.session
+	client := s.client
+	stdin := s.stdin
+	s.closed = true
 	s.mu.Unlock()
+	// Close the transport after the shell exits. Do not call Close():
+	// that waits on this reader's done channel.
+	if stdin != nil {
+		_ = stdin.Close()
+	}
+	if sess != nil {
+		_ = sess.Close()
+	}
+	if client != nil {
+		_ = client.Close()
+	}
 }
 
 func (s *sshStream) keepalive() {

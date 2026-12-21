@@ -27,20 +27,37 @@
     rosterEl.textContent = names.length ? "attached: " + names.join(", ") : "";
   }
 
+  function decodeOutput(msg) {
+    if (msg.plain != null) return String(msg.plain);
+    const bin = atob(msg.data || "");
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+
   function writeOutput(msg) {
     if (msg.type === "replay") {
       term.reset();
-      const plain = msg.plain != null ? msg.plain : atob(msg.data || "");
-      term.write(plain);
+      term.write(decodeOutput(msg));
       lastSeq = Number(msg.seq) || 0;
       return;
     }
     if (msg.type !== "pty") return;
     const seq = Number(msg.seq) || 0;
     if (seq && lastSeq && seq <= lastSeq) return;
-    const plain = msg.plain != null ? msg.plain : atob(msg.data || "");
-    term.write(plain);
+    term.write(decodeOutput(msg));
     if (seq) lastSeq = seq;
+  }
+
+  function syncSize(cols, rows) {
+    cols = Number(cols) || 0;
+    rows = Number(rows) || 0;
+    if (cols > 0 && rows > 0 && (term.cols !== cols || term.rows !== rows)) {
+      term.resize(cols, rows);
+    }
+    if (caps.terminalResize && ws && ws.readyState === 1) {
+      ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+    }
   }
 
   function connect() {
@@ -48,9 +65,6 @@
     ws = new WebSocket(proto + "://" + location.host + "/ws/terminal/" + encodeURIComponent(id) + "?token=" + encodeURIComponent(token));
     ws.onopen = () => {
       statusEl.textContent = "attached";
-      if (caps.terminalResize) {
-        ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
-      }
     };
     ws.onmessage = (ev) => {
       let msg;
@@ -63,6 +77,7 @@
         roleEl.textContent = role;
         statusEl.textContent = msg.status || "attached";
         renderRoster(msg.presence);
+        syncSize(msg.cols, msg.rows);
         return;
       }
       if (msg.type === "presence") {

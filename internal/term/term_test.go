@@ -112,6 +112,86 @@ func TestSSHHostKeyRejection(t *testing.T) {
 	}
 }
 
+func TestLocalCloseDoesNotHangOnBackgroundJob(t *testing.T) {
+	m := NewManager(Options{})
+	t.Cleanup(m.CloseAll)
+	lv, err := m.Start(StartSpec{
+		Meta:  model.Terminal{Name: "bg"},
+		Shell: []string{"/bin/sh", "-c", "trap '' HUP; sleep 30 & wait"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(80 * time.Millisecond)
+	done := make(chan struct{})
+	go func() {
+		lv.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("local terminal Close hung on a background job")
+	}
+}
+
+func TestSSHStartupDeadlineAfterAuth(t *testing.T) {
+	srv := sshtest.StartStall(t)
+	target := machine.Target{
+		Host: srv.Host, Port: srv.Port, User: srv.User,
+		IdentityFile: srv.Identity, KnownHosts: srv.KnownHosts,
+	}
+	if err := machine.Validate(&target); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(Options{DialTimeout: 400 * time.Millisecond})
+	t.Cleanup(m.CloseAll)
+	started := time.Now()
+	_, err := m.Start(StartSpec{Meta: model.Terminal{Name: "stall"}, Target: &target})
+	if err == nil {
+		t.Fatal("stalled SSH setup succeeded")
+	}
+	if time.Since(started) > 3*time.Second {
+		t.Fatalf("startup hung for %s", time.Since(started))
+	}
+}
+
+func TestSSHClientClosesAfterShellExit(t *testing.T) {
+	srv := sshtest.Start(t)
+	target := machine.Target{
+		Host: srv.Host, Port: srv.Port, User: srv.User,
+		IdentityFile: srv.Identity, KnownHosts: srv.KnownHosts,
+	}
+	if err := machine.Validate(&target); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(Options{DialTimeout: 3 * time.Second})
+	t.Cleanup(m.CloseAll)
+	lv, err := m.Start(StartSpec{Meta: model.Terminal{Name: "exit"}, Target: &target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lv.WriteHost([]byte("printf 'BYE\\n'\n")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, lv, "BYE")
+	if err := lv.WriteHost([]byte("exit\r")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-lv.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatalf("shell did not exit: %q", lv.Scrollback())
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && srv.ActiveConns() != 0 {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if srv.ActiveConns() != 0 {
+		t.Fatalf("SSH connection still open after shell exit: %d", srv.ActiveConns())
+	}
+}
+
 func TestSSHUnreachableHostTimesOutWithoutBlockingList(t *testing.T) {
 	addr, closeFn := sshtest.StartSilent(t)
 	defer closeFn()

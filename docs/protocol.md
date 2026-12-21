@@ -209,8 +209,18 @@ running.
 
 Viewer, Participant, and Editor may read output and presence. They
 cannot send `keys` or `resize`. Guests have no host bearer token and
-cannot open this socket. SSH identity and known_hosts paths are
-Admin-only on `/api/places/<id>/machine` and in thing listings.
+cannot open this socket. The socket also rejects a browser `Origin`
+whose host does not match the request host.
+
+Admin `keys` are network-derived. Local terminals sign each burst
+in-process and write only through the PTY injector, matching the
+host-session signed path. SSH terminals sign and verify the same
+burst in-process, then write to the host-owned SSH stdin. The signing
+key never leaves the host. Guests have no path to either writer.
+
+SSH identity and known_hosts paths are Admin-only on
+`/api/places/<id>/machine` and in thing listings. An explicit `None`
+grant on the machine thing hides the target.
 
 ## Stable rooms
 

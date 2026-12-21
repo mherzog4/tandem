@@ -3,6 +3,7 @@ package serve
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -52,17 +53,33 @@ func (s *Server) apiStartTerminal(w http.ResponseWriter, r *http.Request, p acce
 			Cols: body.Cols, Rows: body.Rows, Status: "idle",
 		},
 	}
-	_, target, hasMachine := resolveMachine(st, body.PlaceID)
+	th, target, configured, machineErr := resolveMachine(st, body.PlaceID)
 	kind := strings.ToLower(strings.TrimSpace(body.Kind))
 	switch kind {
 	case "", "auto":
-		if hasMachine {
+		if configured {
+			if machineErr != nil {
+				writeErr(w, 400, machineErr)
+				return
+			}
+			if !access.Can(st, p, body.PlaceID, th.ID, model.TickAdmin) {
+				writeErr(w, 403, access.ErrForbidden)
+				return
+			}
 			spec.Target = &target
 		}
 	case model.TerminalLocal:
 	case model.TerminalSSH:
-		if !hasMachine {
+		if !configured {
 			writeErr(w, 400, errString("place has no SSH machine target"))
+			return
+		}
+		if machineErr != nil {
+			writeErr(w, 400, machineErr)
+			return
+		}
+		if !access.Can(st, p, body.PlaceID, th.ID, model.TickAdmin) {
+			writeErr(w, 403, access.ErrForbidden)
 			return
 		}
 		spec.Target = &target
@@ -87,10 +104,18 @@ func (s *Server) apiStartTerminal(w http.ResponseWriter, r *http.Request, p acce
 	}
 	meta := live.Status()
 	if err := s.store.Update(func(st *model.State) error {
+		if _, ok := places.FromState(*st).Place(body.PlaceID); !ok {
+			return places.ErrNotFound
+		}
 		st.Terminals = append(st.Terminals, meta)
 		return nil
 	}); err != nil {
 		live.Close()
+		s.terminals.Stop(meta.ID)
+		if err == places.ErrNotFound {
+			writeErr(w, 404, err)
+			return
+		}
 		writeErr(w, 500, err)
 		return
 	}
@@ -183,6 +208,10 @@ func (s *Server) persistTerminal(id string) {
 }
 
 func (s *Server) serveTerminalWS(w http.ResponseWriter, r *http.Request) {
+	if !sameOrigin(r) {
+		http.Error(w, "forbidden origin", http.StatusForbidden)
+		return
+	}
 	id := strings.TrimPrefix(r.URL.Path, "/ws/terminal/")
 	p, err := s.principal(r)
 	if err != nil {
@@ -330,6 +359,20 @@ func (s *Server) handleTerminalMsg(lv *term.Live, p access.Principal, placeID st
 		}
 		_ = lv.Resize(msg.Cols, msg.Rows)
 	}
+}
+
+// sameOrigin allows requests with no Origin (non-browser clients) and
+// rejects a browser Origin whose host does not match this request.
+func sameOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
 }
 
 func validTerminalName(s string) bool {

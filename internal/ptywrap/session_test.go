@@ -90,3 +90,21 @@ func TestTwoSessionsIsolated(t *testing.T) {
 		t.Fatalf("session B leaked: %q", bb.String())
 	}
 }
+
+func TestCloseDoesNotHangOnBackgroundJob(t *testing.T) {
+	s, err := Start([]string{"sh", "-c", "trap '' HUP; sleep 30 & wait"}, StartOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(80 * time.Millisecond)
+	done := make(chan struct{})
+	go func() {
+		_ = s.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Close hung while a background job held the PTY")
+	}
+}

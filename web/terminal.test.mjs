@@ -21,3 +21,18 @@ test("attached names are written with textContent", () => {
   assert.match(src, /rosterEl\.textContent/);
   assert.equal(src.includes("rosterEl.innerHTML"), false);
 });
+
+test("terminal output is decoded as bytes so UTF-8 survives", () => {
+  assert.match(src, /new Uint8Array/);
+  assert.match(src, /term\.write\(decodeOutput\(msg\)\)/);
+  assert.equal(src.includes("term.write(plain)"), false);
+  const bin = Buffer.from("café", "utf8").toString("base64");
+  const raw = Buffer.from(bin, "base64");
+  assert.equal(raw.toString("utf8"), "café");
+  assert.notEqual(raw.toString("binary"), "café");
+});
+
+test("hello applies PTY cols and rows before resize", () => {
+  assert.match(src, /syncSize\(msg\.cols, msg\.rows\)/);
+  assert.match(src, /term\.resize\(cols, rows\)/);
+});

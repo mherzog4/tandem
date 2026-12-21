@@ -12,6 +12,7 @@ import (
 
 	"github.com/mherzog4/tandem/internal/machine"
 	"github.com/mherzog4/tandem/internal/model"
+	"github.com/mherzog4/tandem/internal/signer"
 	"github.com/mherzog4/tandem/internal/store"
 )
 
@@ -52,6 +53,8 @@ type Live struct {
 
 	mu     sync.Mutex
 	stream Stream
+	sign   *signer.Signer
+	verify *signer.Verifier
 	scroll []byte
 	seq    uint64
 	subs   map[chan Event]struct{}
@@ -100,15 +103,16 @@ func (m *Manager) Start(spec StartSpec) (*Live, error) {
 	}
 	spec.Meta.Cols, spec.Meta.Rows = cols, rows
 
-	var (
-		stream Stream
-		err    error
-	)
+	sign, err := signer.New()
+	if err != nil {
+		return nil, err
+	}
+	var stream Stream
 	if spec.Target != nil {
 		stream, err = dialSSH(*spec.Target, cols, rows, m.timeout)
 		spec.Meta.Kind = model.TerminalSSH
 	} else {
-		stream, err = startLocal(spec.Shell, spec.Dir, cols, rows)
+		stream, err = startLocal(spec.Shell, spec.Dir, cols, rows, sign)
 		spec.Meta.Kind = model.TerminalLocal
 	}
 	if err != nil {
@@ -128,6 +132,8 @@ func (m *Manager) Start(spec StartSpec) (*Live, error) {
 	lv := &Live{
 		Meta:   spec.Meta,
 		stream: stream,
+		sign:   sign,
+		verify: signer.NewVerifier(sign.Public()),
 		subs:   map[chan Event]struct{}{},
 		done:   make(chan struct{}),
 	}
@@ -268,6 +274,18 @@ func (lv *Live) WriteHost(p []byte) error {
 	lv.mu.Unlock()
 	if closed || st == nil {
 		return ErrClosed
+	}
+	// Network-derived terminal input is signed in-process before it
+	// reaches a local injector or an SSH stdin. The signing key never
+	// leaves this host process.
+	if lv.Meta.Kind == model.TerminalSSH {
+		if lv.sign == nil || lv.verify == nil {
+			return ErrClosed
+		}
+		signed := lv.sign.SignRaw(string(p))
+		if err := lv.verify.Verify(signed); err != nil {
+			return err
+		}
 	}
 	_, err := st.WriteHost(p)
 	return err

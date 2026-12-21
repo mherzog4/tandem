@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"syscall"
+	"time"
 
 	"github.com/creack/pty"
 )
@@ -135,7 +137,9 @@ func (s *Session) Wait() (int, error) {
 	return s.exitCode, s.waitErr
 }
 
-// Close kills the child if it is still running.
+// Close kills the child's process group, closes the PTY master so a
+// surviving background job cannot keep the reader blocked, and waits
+// a bounded time for teardown.
 func (s *Session) Close() error {
 	s.mu.Lock()
 	if s.closed {
@@ -143,11 +147,25 @@ func (s *Session) Close() error {
 		return nil
 	}
 	s.closed = true
+	ptmx := s.ptmx
 	s.mu.Unlock()
 	if s.cmd.Process != nil {
+		pid := s.cmd.Process.Pid
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
 		_ = s.cmd.Process.Kill()
 	}
-	_, _ = s.Wait()
+	if ptmx != nil {
+		_ = ptmx.Close()
+	}
+	done := make(chan struct{})
+	go func() {
+		_, _ = s.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+	}
 	return nil
 }
 

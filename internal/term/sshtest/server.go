@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/creack/pty"
 	"golang.org/x/crypto/ssh"
@@ -34,12 +35,16 @@ type Server struct {
 	KnownHosts string
 	Dir        string
 
-	ln     net.Listener
-	cfg    *ssh.ServerConfig
-	mu     sync.Mutex
-	closed bool
-	lastW  int
-	lastH  int
+	ln         net.Listener
+	cfg        *ssh.ServerConfig
+	mu         sync.Mutex
+	closed     bool
+	lastW      int
+	lastH      int
+	stall      bool
+	delay      time.Duration
+	connCount  int
+	activeConn int
 }
 
 // Start launches a server that accepts ClientKey for User. Files land
@@ -93,6 +98,35 @@ func Start(t *testing.T) *Server {
 	return s
 }
 
+// StartStall authenticates clients and then never opens a session
+// channel, so client setup must hit its startup deadline.
+func StartStall(t *testing.T) *Server {
+	t.Helper()
+	s := Start(t)
+	s.mu.Lock()
+	s.stall = true
+	s.mu.Unlock()
+	return s
+}
+
+// StartDelayed waits delay before accepting each session channel.
+func StartDelayed(t *testing.T, delay time.Duration) *Server {
+	t.Helper()
+	s := Start(t)
+	s.mu.Lock()
+	s.delay = delay
+	s.mu.Unlock()
+	return s
+}
+
+// ConnCount is the number of accepted TCP connections still tracked
+// loosely as successful SSH handshakes started.
+func (s *Server) ConnCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.connCount
+}
+
 // StartSilent accepts TCP and never speaks SSH, so handshake times out.
 func StartSilent(t *testing.T) (addr string, closeFn func()) {
 	t.Helper()
@@ -138,14 +172,40 @@ func (s *Server) serve() {
 	}
 }
 
+func (s *Server) ActiveConns() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.activeConn
+}
+
 func (s *Server) handle(c net.Conn) {
-	defer func() { _ = c.Close() }()
+	s.mu.Lock()
+	s.activeConn++
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.activeConn--
+		s.mu.Unlock()
+		_ = c.Close()
+	}()
 	_, chans, reqs, err := ssh.NewServerConn(c, s.cfg)
 	if err != nil {
 		return
 	}
+	s.mu.Lock()
+	s.connCount++
+	stall := s.stall
+	delay := s.delay
+	s.mu.Unlock()
 	go ssh.DiscardRequests(reqs)
+	if stall {
+		time.Sleep(30 * time.Second)
+		return
+	}
 	for newCh := range chans {
+		if delay > 0 {
+			time.Sleep(delay)
+		}
 		if newCh.ChannelType() != "session" {
 			_ = newCh.Reject(ssh.UnknownChannelType, "session only")
 			continue
@@ -202,6 +262,21 @@ func (s *Server) session(ch ssh.Channel, reqs <-chan *ssh.Request) {
 			_ = req.Reply(true, nil)
 			go func() { _, _ = io.Copy(ch, ptmx) }()
 			go func() { _, _ = io.Copy(ptmx, ch) }()
+			go func() {
+				err := cmd.Wait()
+				status := uint32(0)
+				if err != nil {
+					if ee, ok := err.(*exec.ExitError); ok {
+						status = uint32(ee.ExitCode())
+					} else {
+						status = 1
+					}
+				}
+				_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct {
+					Status uint32
+				}{status}))
+				_ = ch.Close()
+			}()
 		case "window-change":
 			cols, rows := parseWindow(req.Payload)
 			if ptmx != nil && cols > 0 && rows > 0 {
