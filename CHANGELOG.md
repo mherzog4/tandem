@@ -17,6 +17,10 @@ aims for [Semantic Versioning](https://semver.org/).
   in its own PTY, with live reconnect and optional relay guest links.
 - **Plugin API v1.** Folder process plugins, HTTP plugins, in-process
   builtins, and hot reload. Ships `tandem.activity` and `activity-log`.
+- **Host session chrome.** The persistent session page now has calls,
+  reader mode, request/pass/revoke control (and optional desktop
+  control), and prompt-guard approve/reject. Viewer/Participant/Editor/
+  Admin/None are enforced on the socket and in the UI.
 
 ## [0.6.0] — 2026-12-18
 

@@ -606,6 +606,14 @@ func (s *Server) apiSession(w http.ResponseWriter, r *http.Request, p access.Pri
 			return
 		}
 		s.workers.Stop(id)
+		s.mu.Lock()
+		h := s.hubs[id]
+		s.mu.Unlock()
+		if h != nil {
+			h.revokeControl()
+			h.clearHalt()
+			h.publishChrome()
+		}
 		s.plugins.Hook("session-ended", map[string]any{"id": id})
 		s.notify()
 		writeJSON(w, 200, map[string]bool{"ok": true})

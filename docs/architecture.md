@@ -69,7 +69,21 @@ Default session policy is **stakeholder** (Tandem's original invariant):
 
 Anonymous guest links receive **Participant** on that session, so a
 stakeholder can still write the prompt and cannot execute. Host-granted
-control (`Ctrl-]` on the classic path) is unchanged.
+control (`Ctrl-]` on the classic path, **pass control** on the host
+session page) is unchanged.
+
+Host session chrome (`/session/<id>`) uses this matrix. Viewers can
+open reader mode, join a call, and watch control/guard status. They
+cannot request, take, or pass control, and they cannot approve a
+prompt-guard halt.
+
+| Role | Reader / call / status | Request & hold control | Pass / revoke | Guard approve | Submit |
+|------|------------------------|------------------------|---------------|---------------|--------|
+| Viewer | yes | no | no | no | no |
+| Participant | yes | yes | no | no | no (unless holding control) |
+| Editor | yes | yes | no | no | no stakeholder / yes open |
+| Admin | yes | hold if granted | yes | yes | yes |
+| None | no | no | no | no | no |
 
 The relay never sees bearer tokens or roles. After the host decrypts a
 guest frame it enforces RBAC, then applies the existing broker allowlist.
@@ -81,6 +95,15 @@ optionally connects to the relay so the classic guest client can join.
 Many sessions run at once; output is isolated. A browser reconnects to
 `/ws/session/<id>` and receives scrollback replay. A host restart marks
 previously running sessions exited (the PTY cannot survive the process).
+
+The host session page carries classic chrome: WebRTC calls (signaling
+on the session socket, media peer to peer; ICE from `GET /ice`), reader
+mode over the resolved terminal buffer, request/pass/revoke control
+bound to a tab secret, and a prompt-guard banner. A control-holder
+submit that the guard flags is halted until an Admin approves or
+rejects it. `--desktop-control` lets the holder drive the host machine
+through the Admin screen share; `--strict-control` halts every guest
+submit for an Admin to confirm.
 
 ## Plugins
 
@@ -95,6 +118,8 @@ tandem serve                 # foreground host on 127.0.0.1:8787
 tandem serve status
 tandem serve stop
 tandem serve --no-relay      # local only
+tandem serve --desktop-control
+tandem serve --strict-control
 tandem claude                # classic one-shot session (unchanged)
 ```
 
