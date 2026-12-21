@@ -246,7 +246,7 @@ func TestShellDomainEditKeepsLiveProposal(t *testing.T) {
 	s, hs, tok := startTest(t, "")
 	var sess model.Session
 	decode(t, api(t, hs, http.MethodPost, "/api/sessions", tok, map[string]any{
-		"name": "board", "command": []string{"sh", "-c", "sleep 1"},
+		"name": "board", "command": []string{"sh", "-c", "sleep 1"}, "cwd": t.TempDir(),
 	}), &sess)
 	lv := s.workers.Get(sess.ID)
 	if lv == nil {
@@ -273,7 +273,7 @@ func TestGuestCannotDeleteConfirmedCard(t *testing.T) {
 	s, hs, tok := startTest(t, "")
 	var sess model.Session
 	decode(t, api(t, hs, http.MethodPost, "/api/sessions", tok, map[string]any{
-		"name": "board", "command": []string{"sh", "-c", "sleep 1"},
+		"name": "board", "command": []string{"sh", "-c", "sleep 1"}, "cwd": t.TempDir(),
 	}), &sess)
 	var snap map[string]any
 	decode(t, api(t, hs, http.MethodPost, "/api/places/"+sess.PlaceID+"/domain", tok, map[string]any{
