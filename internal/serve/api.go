@@ -227,7 +227,7 @@ func (s *Server) apiPlace(w http.ResponseWriter, r *http.Request, p access.Princ
 		s.notify()
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	default:
-		http.Error(w, "method", 405)
+		http.Error(w, "method", http.StatusMethodNotAllowed)
 	}
 }
 

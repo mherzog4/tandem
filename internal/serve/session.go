@@ -60,9 +60,7 @@ func (s *Server) attachHub(live *worker.Live, placeID string) {
 				s.plugins.Hook("guest-joined", map[string]any{"name": name, "session": live.Meta.ID})
 			} else {
 				s.plugins.Hook("guest-left", map[string]any{"name": name, "session": live.Meta.ID})
-				if b.Leave(name, conn) {
-					// control returns to the host
-				}
+				b.Leave(name, conn) // a leaving controller hands control back
 			}
 		}
 	}
@@ -141,19 +139,19 @@ func (s *Server) serveSessionWS(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, "/ws/session/")
 	p, err := s.principal(r)
 	if err != nil {
-		http.Error(w, "unauthorized", 401)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 	s.mu.Lock()
 	h := s.hubs[id]
 	s.mu.Unlock()
 	if h == nil {
-		http.Error(w, "session not live", 404)
+		http.Error(w, "session not live", http.StatusNotFound)
 		return
 	}
 	st := s.store.Snapshot()
 	if !access.Can(st, p, h.placeID, "", model.TickRead) {
-		http.Error(w, "forbidden", 403)
+		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
