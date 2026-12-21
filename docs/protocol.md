@@ -156,6 +156,26 @@ rest of that burst, rings the host bell, sets the title, and broadcasts
 `halted {author, reason}`. The text stays in the input line for the host
 to judge. The host's own keys are never classified or blocked.
 
+## Host session socket
+
+Signed-in browsers talk to `tandem serve` on `/ws/session/<id>` with
+plaintext JSON (the host already authenticated the bearer token). After
+`hello {role, caps, chrome}`, a tab announces `hello {token}` where
+`token` is SHA-256 of its secret. Later messages prove the tab with the
+secret:
+
+| Type | Who | Effect |
+|------|-----|--------|
+| `rtc` | Viewer+ | call signaling, same tab-secret check as classic `rtc` |
+| `control-request` | Participant+ | ask Admin for control |
+| `control-pass` / `control-revoke` / `control-deny` | Admin | grant, cycle, take back, or deny |
+| `submit` / `keys` / `desk` | Admin, or the tab holding control | guarded when the sender is a control holder |
+| `guard-approve` / `guard-reject` | Admin | run or dismiss a halted guest submit |
+
+The host fans `rtc`, `control`, `chrome`, and `halted` to local pages
+and, when a relay link is attached, to classic guests. Classic guest
+frames stay on the encrypted allowlist above.
+
 ## Stable rooms
 
 `/ws/host?room=<claim>` places the session at `room.ID(claim)` (the first

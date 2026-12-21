@@ -231,6 +231,12 @@ func (lv *Live) BroadcastJSON(v any) {
 	}
 }
 
+// BroadcastLocal sends a control event to local session pages only.
+// Relay guests already received the same payload from the broker.
+func (lv *Live) BroadcastLocal(v any) {
+	lv.broadcast(Event{Type: "ctrl", JSON: v})
+}
+
 // Scrollback returns a copy of recorded output.
 func (lv *Live) Scrollback() []byte {
 	lv.mu.Lock()

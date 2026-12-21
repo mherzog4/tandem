@@ -20,6 +20,8 @@ import (
 	"github.com/coder/websocket"
 	"github.com/mherzog4/tandem/internal/access"
 	"github.com/mherzog4/tandem/internal/broker"
+	"github.com/mherzog4/tandem/internal/desktop"
+	"github.com/mherzog4/tandem/internal/guard"
 	"github.com/mherzog4/tandem/internal/model"
 	"github.com/mherzog4/tandem/internal/places"
 	"github.com/mherzog4/tandem/internal/plugin"
@@ -30,10 +32,12 @@ import (
 
 // Options configure a Server.
 type Options struct {
-	Addr    string
-	DataDir string
-	Relay   string
-	BaseURL string
+	Addr           string
+	DataDir        string
+	Relay          string
+	BaseURL        string
+	DesktopControl bool
+	StrictControl  bool
 }
 
 // Server is the host daemon.
@@ -48,6 +52,8 @@ type Server struct {
 	hubs     map[string]*hub // session id -> live wiring
 	watchers map[chan []byte]struct{}
 	ownerTok string
+	guard    *guard.Guard
+	desk     *desktop.Driver
 }
 
 type hub struct {
@@ -56,7 +62,18 @@ type hub struct {
 	placeID string
 	idents  map[string]access.Principal // relay conn -> principal
 	locals  map[*websocket.Conn]access.Principal
+	connIDs map[*websocket.Conn]string
 	mu      sync.Mutex
+
+	tabs       map[string]chromeTab
+	holder     string
+	holderName string
+	hostTab    string
+	requests   []chromeRequest
+	halt       *chromeHalt
+	desktopOn  bool
+	desk       *desktop.Driver
+	deskLine   guard.LineBuf
 }
 
 // New opens durable state and prepares plugins. Call ListenAndServe to run.
@@ -94,6 +111,15 @@ func New(opt Options) (*Server, error) {
 		hubs:     map[string]*hub{},
 		watchers: map[chan []byte]struct{}{},
 		ownerTok: ownerTok,
+		guard:    guard.New(),
+	}
+	if opt.DesktopControl {
+		d, err := desktop.Start()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "tandem serve: desktop control: %v\n", err)
+		} else {
+			s.desk = d
+		}
 	}
 	if s.ownerTok == "" {
 		s.ownerTok = store.OwnerTokenFile(st.DirPath())
@@ -113,6 +139,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(w, "ok")
 	})
+	mux.HandleFunc("/ice", s.serveICE)
 	mux.HandleFunc("/api/", s.serveAPI)
 	mux.HandleFunc("/ws", s.serveWatch)
 	mux.HandleFunc("/ws/session/", s.serveSessionWS)
@@ -170,8 +197,31 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 func (s *Server) Close() {
 	s.workers.CloseAll()
 	s.plugins.Close()
+	if s.desk != nil {
+		s.desk.Close()
+		s.desk = nil
+	}
 	s.store.ClearPID()
 	s.store.Close()
+}
+
+var defaultICE = []byte(`[{"urls":"stun:stun.l.google.com:19302"}]`)
+
+func (s *Server) serveICE(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(parseICE(os.Getenv("TANDEM_ICE_SERVERS")))
+}
+
+func parseICE(v string) []byte {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return defaultICE
+	}
+	var arr []map[string]any
+	if json.Unmarshal([]byte(v), &arr) != nil {
+		return defaultICE
+	}
+	return []byte(v)
 }
 
 // AddrHint is the URL a local browser should open.

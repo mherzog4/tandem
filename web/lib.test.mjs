@@ -72,3 +72,39 @@ test("openFrame rejects a tampered ciphertext", async () => {
   frame[frame.length - 1] ^= 0xff; // flip a tag byte
   await assert.rejects(() => lib.openFrame(key, frame.buffer));
 });
+
+test("sessionCaps: viewer reads, calls, and cannot take control", () => {
+  const c = lib.sessionCaps("viewer", "stakeholder");
+  assert.equal(c.reader, true);
+  assert.equal(c.call, true);
+  assert.equal(c.compose, false);
+  assert.equal(c.requestControl, false);
+  assert.equal(c.passControl, false);
+  assert.equal(c.guardOverride, false);
+  assert.equal(c.submit, false);
+});
+
+test("sessionCaps: participant requests control; admin passes and overrides", () => {
+  const p = lib.sessionCaps("participant", "stakeholder");
+  assert.equal(p.requestControl, true);
+  assert.equal(p.holdControl, true);
+  assert.equal(p.passControl, false);
+  assert.equal(p.submit, false);
+  const a = lib.sessionCaps("admin", "stakeholder");
+  assert.equal(a.passControl, true);
+  assert.equal(a.guardOverride, true);
+  assert.equal(a.submit, true);
+  const e = lib.sessionCaps("editor", "open");
+  assert.equal(e.submit, true);
+  const none = lib.sessionCaps("none", "stakeholder");
+  assert.equal(none.read, false);
+  assert.equal(none.call, false);
+});
+
+test("mdToHtml escapes terminal text and renders a heading", () => {
+  const html = lib.mdToHtml("# Hello\n<script>alert(1)</script>\n- item");
+  assert.match(html, /<h1>Hello<\/h1>/);
+  assert.match(html, /&lt;script&gt;/);
+  assert.equal(html.includes("<script>"), false);
+  assert.match(html, /<li>item<\/li>/);
+});

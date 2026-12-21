@@ -24,6 +24,8 @@ func serveCmd(relay string, args []string) int {
 	addr := "127.0.0.1:8787"
 	data := ""
 	base := ""
+	desk := false
+	strict := false
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--addr":
@@ -43,12 +45,16 @@ func serveCmd(relay string, args []string) int {
 			}
 		case "--no-relay":
 			relay = ""
+		case "--desktop-control":
+			desk = true
+		case "--strict-control":
+			strict = true
 		}
 	}
 	if v := os.Getenv("TANDEM_SERVE_ADDR"); v != "" && addr == "127.0.0.1:8787" {
 		addr = v
 	}
-	srv, err := serve.New(serve.Options{Addr: addr, DataDir: data, Relay: relay, BaseURL: base})
+	srv, err := serve.New(serve.Options{Addr: addr, DataDir: data, Relay: relay, BaseURL: base, DesktopControl: desk, StrictControl: strict})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "tandem serve:", err)
 		return 1
@@ -64,6 +70,12 @@ func serveCmd(relay string, args []string) int {
 		fmt.Fprintf(os.Stderr, "tandem: sessions also publish encrypted guest links via %s\n", relay)
 	} else {
 		fmt.Fprintln(os.Stderr, "tandem: local only (no relay); pass a relay to mint guest links")
+	}
+	if desk {
+		fmt.Fprintln(os.Stderr, "tandem: desktop control ON: the person you pass control to drives this machine through the host screen share")
+	}
+	if strict {
+		fmt.Fprintln(os.Stderr, "tandem: --strict-control: every guest submit waits for an Admin to approve")
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

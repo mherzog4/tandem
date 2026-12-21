@@ -1,7 +1,6 @@
 package serve
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -13,8 +12,8 @@ import (
 	"github.com/mherzog4/tandem/internal/board"
 	"github.com/mherzog4/tandem/internal/broker"
 	"github.com/mherzog4/tandem/internal/composer"
-	"github.com/mherzog4/tandem/internal/guard"
 	"github.com/mherzog4/tandem/internal/model"
+	"github.com/mherzog4/tandem/internal/store"
 	"github.com/mherzog4/tandem/internal/worker"
 )
 
@@ -22,11 +21,19 @@ func osGetwd() (string, error) { return os.Getwd() }
 func timeNow() time.Time       { return time.Now().UTC() }
 
 func (s *Server) attachHub(live *worker.Live, placeID string) {
-	h := &hub{live: live, placeID: placeID, idents: map[string]access.Principal{}, locals: map[*websocket.Conn]access.Principal{}}
+	h := &hub{
+		live: live, placeID: placeID,
+		idents:  map[string]access.Principal{},
+		locals:  map[*websocket.Conn]access.Principal{},
+		connIDs: map[*websocket.Conn]string{},
+		tabs:    map[string]chromeTab{},
+		desk:    s.desk, desktopOn: s.desk != nil,
+	}
 	if link := live.Link(); link != nil {
 		b := broker.New(link)
 		b.Doc = live.Doc
 		b.Board = live.Board
+		b.Desktop = s.desk != nil
 		b.OnHello = func(from, author, identity string) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
@@ -37,6 +44,16 @@ func (s *Server) attachHub(live *worker.Live, placeID string) {
 				}
 			}
 			h.idents[from] = access.GuestPrincipal()
+		}
+		b.OnTab = func(from, tabID, author string) {
+			h.mu.Lock()
+			p, ok := h.idents[from]
+			h.mu.Unlock()
+			if !ok {
+				p = access.GuestPrincipal()
+			}
+			h.chromeHello(tabID, author, roleOf(s, h, p), "relay:"+from, false, false)
+			h.publishChrome()
 		}
 		b.Gate = func(from, msgType, author string) bool {
 			return s.allowGuest(h, from, msgType)
@@ -51,7 +68,28 @@ func (s *Server) attachHub(live *worker.Live, placeID string) {
 			s.guestSubmit(live, author)
 		}
 		b.OnControlKeys = func(author, data string) {
+			s.mu.Lock()
+			hub := s.hubs[live.Meta.ID]
+			s.mu.Unlock()
+			if hub != nil {
+				s.guardedKeys(hub, author, data)
+				return
+			}
 			s.guestKeys(live, author, data)
+		}
+		b.OnControlDesktop = func(author, event string) {
+			s.mu.Lock()
+			hub := s.hubs[live.Meta.ID]
+			s.mu.Unlock()
+			if hub != nil {
+				s.guardedDesk(hub, author, event)
+			}
+		}
+		b.OnRTC = func(from, author, to, signal string) {
+			live.BroadcastLocal(map[string]any{"type": "rtc", "from": from, "author": author, "to": to, "signal": signal})
+		}
+		b.OnControl = func(id, author string) {
+			live.BroadcastLocal(map[string]any{"type": "control", "id": id, "author": author})
 		}
 		go b.Run()
 		h.broker = b
@@ -69,6 +107,7 @@ func (s *Server) attachHub(live *worker.Live, placeID string) {
 				h.mu.Lock()
 				delete(h.idents, conn)
 				h.mu.Unlock()
+				h.chromeLeave("relay:" + conn)
 			}
 		}
 	}
@@ -91,10 +130,8 @@ func (s *Server) allowGuest(h *hub, from, msgType string) bool {
 	switch msgType {
 	case "op", "undo", "board-add", "board-edit", "board-move", "board-del":
 		return access.Can(st, p, h.placeID, "", model.TickCompose)
-	case "cursor", "highlight", "react":
+	case "cursor", "highlight", "react", "rtc":
 		return access.Can(st, p, h.placeID, "", model.TickRead)
-	case "rtc":
-		return access.Can(st, p, h.placeID, "", model.TickCompose)
 	case "board-confirm", "board-alias":
 		return access.Can(st, p, h.placeID, "", model.TickAdmin)
 	case "submit", "keys", "desk":
@@ -107,29 +144,23 @@ func (s *Server) allowGuest(h *hub, from, msgType string) bool {
 }
 
 func (s *Server) guestSubmit(live *worker.Live, author string) {
-	text := live.Doc.Text()
-	if text == "" {
+	s.mu.Lock()
+	h := s.hubs[live.Meta.ID]
+	s.mu.Unlock()
+	if h == nil {
 		return
 	}
-	gd := guard.New()
-	if v := gd.Check(context.Background(), text); v.Danger {
-		live.BroadcastJSON(map[string]any{"type": "halted", "author": author, "reason": v.Reason})
-		return
-	}
-	live.Injector.Submit(live.Sign.SignRaw("\r"))
-	flushed, stats := flushDoc(live)
-	live.BroadcastJSON(map[string]any{"type": "submitted", "stats": stats, "text": flushed})
+	s.guardedSubmit(h, author, live.Doc.Text())
 }
 
 func (s *Server) guestKeys(live *worker.Live, author, data string) {
-	if strings.ContainsAny(data, "\r\n") {
-		gd := guard.New()
-		if v := gd.Check(context.Background(), live.Doc.Text()+"\n"+data); v.Danger {
-			live.BroadcastJSON(map[string]any{"type": "halted", "author": author, "reason": v.Reason})
-			return
-		}
+	s.mu.Lock()
+	h := s.hubs[live.Meta.ID]
+	s.mu.Unlock()
+	if h == nil {
+		return
 	}
-	live.Injector.Submit(live.Sign.SignRaw(data))
+	s.guardedKeys(h, author, data)
 }
 
 func flushDoc(live *worker.Live) (string, map[string]int) {
@@ -167,12 +198,16 @@ func (s *Server) serveSessionWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
+	connID := store.NewID()
 	h.mu.Lock()
 	h.locals[conn] = p
+	h.connIDs[conn] = connID
 	h.mu.Unlock()
 	defer func() {
+		h.chromeLeave("local:" + connID)
 		h.mu.Lock()
 		delete(h.locals, conn)
+		delete(h.connIDs, conn)
 		h.mu.Unlock()
 	}()
 
@@ -181,6 +216,8 @@ func (s *Server) serveSessionWS(w http.ResponseWriter, r *http.Request) {
 		"type": "hello", "role": role, "name": p.User.Name,
 		"policy": policyOf(st, h.placeID),
 		"status": h.live.Status().Status,
+		"caps":   CapsFor(role, policyOf(st, h.placeID)),
+		"chrome": h.chromeSnapshot(),
 	}
 	if access.Can(st, p, h.placeID, "", model.TickAdmin) {
 		helloBody["joinUrl"] = h.live.Status().JoinURL
@@ -199,7 +236,7 @@ func (s *Server) serveSessionWS(w http.ResponseWriter, r *http.Request) {
 				errCh <- err
 				return
 			}
-			s.handleLocal(h, p, data)
+			s.handleLocal(h, p, conn, data)
 		}
 	}()
 	for {
@@ -224,7 +261,7 @@ func (s *Server) serveSessionWS(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) handleLocal(h *hub, p access.Principal, data []byte) {
+func (s *Server) handleLocal(h *hub, p access.Principal, conn *websocket.Conn, data []byte) {
 	var msg struct {
 		Type     string       `json:"type"`
 		Author   string       `json:"author"`
@@ -234,6 +271,8 @@ func (s *Server) handleLocal(h *hub, p access.Principal, data []byte) {
 		CardType string       `json:"cardType"`
 		ToIndex  int          `json:"toIndex"`
 		Keys     string       `json:"keys"`
+		Token    string       `json:"token"`
+		To       string       `json:"to"`
 	}
 	if json.Unmarshal(data, &msg) != nil {
 		return
@@ -245,9 +284,85 @@ func (s *Server) handleLocal(h *hub, p access.Principal, data []byte) {
 	if msg.Author == "" {
 		msg.Author = p.User.Name
 	}
+	caps := capsOf(st, p, h.placeID)
+	h.mu.Lock()
+	connID := h.connIDs[conn]
+	h.mu.Unlock()
+	localConn := "local:" + connID
+
 	switch msg.Type {
+	case "hello":
+		host := caps.PassControl
+		if !h.chromeHello(msg.Token, msg.Author, access.EffectiveRole(st, p, h.placeID, ""), localConn, true, host) {
+			return
+		}
+		h.publishChrome()
+	case "rtc":
+		if !caps.Call {
+			return
+		}
+		tab, ok := h.tabBySecret(msg.Token, localConn)
+		if !ok {
+			return
+		}
+		h.fanRTC(tab.id, tab.author, msg.To, msg.Text)
+	case "control-request":
+		if !caps.RequestControl {
+			return
+		}
+		tab, ok := h.tabBySecret(msg.Token, localConn)
+		if !ok {
+			return
+		}
+		if h.requestControl(tab) {
+			h.publishChrome()
+		}
+	case "control-pass":
+		if !caps.PassControl {
+			return
+		}
+		if msg.ID == "" {
+			h.cycleControl()
+			h.publishChrome()
+			return
+		}
+		if _, ok := h.grantControl(msg.ID); ok {
+			h.publishChrome()
+		}
+	case "control-revoke":
+		if !caps.PassControl {
+			return
+		}
+		h.revokeControl()
+		h.publishChrome()
+	case "control-deny":
+		if !caps.PassControl {
+			return
+		}
+		if h.denyRequest(msg.ID) {
+			h.publishChrome()
+		}
+	case "guard-approve":
+		if !caps.GuardOverride {
+			return
+		}
+		s.approveHalt(h)
+	case "guard-reject":
+		if !caps.GuardOverride {
+			return
+		}
+		h.clearHalt()
+	case "desk":
+		if !caps.HoldControl || h.desk == nil {
+			return
+		}
+		tab, ok := h.holdsControl(msg.Token, localConn)
+		if !ok || len(msg.Text) > maxDeskEvent {
+			return
+		}
+		s.guardedDesk(h, tab.author, msg.Text)
 	case "op":
-		if !access.Can(st, p, h.placeID, "", model.TickCompose) || msg.Op == nil {
+		if !caps.Compose || msg.Op == nil {
 			return
 		}
 		msg.Op.Author = msg.Author
@@ -258,7 +373,7 @@ func (s *Server) handleLocal(h *hub, p access.Principal, data []byte) {
 		h.live.BroadcastJSON(map[string]any{"type": "composer-op", "op": applied})
 		h.live.BroadcastJSON(map[string]any{"type": "composer-snapshot", "snapshot": h.live.Doc.Snapshot()})
 	case "undo":
-		if !access.Can(st, p, h.placeID, "", model.TickCompose) {
+		if !caps.Compose {
 			return
 		}
 		if applied, ok := h.live.Doc.Undo(msg.Author); ok {
@@ -266,7 +381,7 @@ func (s *Server) handleLocal(h *hub, p access.Principal, data []byte) {
 			h.live.BroadcastJSON(map[string]any{"type": "composer-snapshot", "snapshot": h.live.Doc.Snapshot()})
 		}
 	case "board-add":
-		if !access.Can(st, p, h.placeID, "", model.TickCompose) {
+		if !caps.Compose {
 			return
 		}
 		if _, ok := h.live.Board.Add(msg.CardType, msg.Text, msg.Author); ok {
@@ -280,7 +395,11 @@ func (s *Server) handleLocal(h *hub, p access.Principal, data []byte) {
 			h.live.BroadcastJSON(map[string]any{"type": "board-state", "cards": h.live.Board.Cards()})
 		}
 	case "submit":
-		if !access.Can(st, p, h.placeID, "", model.TickSubmit) {
+		if tab, ok := h.holdsControl(msg.Token, localConn); ok && caps.HoldControl {
+			s.guardedSubmit(h, tab.author, h.live.Doc.Text())
+			return
+		}
+		if !caps.Submit {
 			return
 		}
 		text := h.live.Doc.Text()
@@ -291,13 +410,20 @@ func (s *Server) handleLocal(h *hub, p access.Principal, data []byte) {
 		_, stats := flushDoc(h.live)
 		h.live.BroadcastJSON(map[string]any{"type": "submitted", "stats": stats})
 	case "keys":
-		// Host/admin keystrokes into the PTY. Guests never get this path
-		// unless they hold Admin (the owner) or Open-policy Editor submit.
-		if !access.Can(st, p, h.placeID, "", model.TickSubmit) && !p.User.Owner {
-			return
-		}
 		if msg.Keys == "" {
 			msg.Keys = msg.Text
+		}
+		if tab, ok := h.holdsControl(msg.Token, localConn); ok && caps.HoldControl {
+			if len(msg.Keys) > maxKeyBurst {
+				return
+			}
+			s.guardedKeys(h, tab.author, msg.Keys)
+			return
+		}
+		// Host/admin keystrokes into the PTY. Guests never get this path
+		// unless they hold Admin (the owner) or Open-policy Editor submit.
+		if !caps.Keys && !p.User.Owner {
+			return
 		}
 		h.live.WriteSigned([]byte(msg.Keys))
 	case "resize":

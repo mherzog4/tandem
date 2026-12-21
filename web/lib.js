@@ -68,7 +68,58 @@
     return { author, baseRev: 0, pos: s, del: a.length - s - e, ins: b.slice(s, b.length - e).join("") };
   }
 
-  const lib = { FRAME_PTY, FRAME_CTRL, FRAME_REPLAY, b64urlDecode, importKey, sealFrame, openFrame, rebase, diffOp };
+  // sessionCaps mirrors internal/serve.CapsFor: the host-session chrome
+  // matrix. Viewer reads, uses reader mode, and may join a call.
+  // Participant/Editor request and hold control. Only Admin passes
+  // control or overrides a prompt-guard halt. Stakeholder submit stays
+  // with Admin; open policy also lets Editor run.
+  function sessionCaps(role, policy) {
+    policy = policy || "stakeholder";
+    const rank = { admin: 4, editor: 3, participant: 2, viewer: 1 }[role] || 0;
+    const read = rank >= 1;
+    const compose = rank >= 2;
+    const admin = role === "admin";
+    const submit = policy === "open" ? rank >= 3 : admin;
+    return {
+      read, reader: read, call: read, compose,
+      requestControl: compose && !admin,
+      holdControl: compose,
+      passControl: admin,
+      guardOverride: admin,
+      submit, keys: submit,
+    };
+  }
+
+  function mdEscape(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+  function mdInline(s) {
+    return mdEscape(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  }
+  // mdToHtml is the reader-mode renderer: escape first, then a small
+  // subset of markdown. Untrusted terminal text cannot inject HTML.
+  function mdToHtml(text) {
+    let html = "", inCode = false, inList = false;
+    const close = () => { if (inList) { html += "</ul>"; inList = false; } };
+    for (const raw of String(text || "").split("\n")) {
+      const line = raw.replace(/\s+$/, "");
+      if (line.trim().startsWith("```")) {
+        if (inCode) { html += "</code></pre>"; inCode = false; } else { close(); html += "<pre><code>"; inCode = true; }
+        continue;
+      }
+      if (inCode) { html += mdEscape(raw) + "\n"; continue; }
+      const h = line.match(/^(#{1,3})\s+(.*)/), li = line.match(/^\s*[-*]\s+(.*)/);
+      if (h) { close(); html += `<h${h[1].length}>${mdInline(h[2])}</h${h[1].length}>`; }
+      else if (li) { if (!inList) { html += "<ul>"; inList = true; } html += `<li>${mdInline(li[1])}</li>`; }
+      else if (line.trim() === "") { close(); }
+      else { close(); html += `<p>${mdInline(line)}</p>`; }
+    }
+    if (inCode) html += "</code></pre>";
+    close();
+    return html;
+  }
+
+  const lib = { FRAME_PTY, FRAME_CTRL, FRAME_REPLAY, b64urlDecode, importKey, sealFrame, openFrame, rebase, diffOp, sessionCaps, mdToHtml };
   root.TandemLib = lib;
   if (typeof module !== "undefined" && module.exports) module.exports = lib;
 })(typeof globalThis !== "undefined" ? globalThis : this);

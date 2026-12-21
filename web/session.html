@@ -7,24 +7,49 @@
 <link rel="stylesheet" href="/static/vendor/xterm.min.css">
 <style>
   :root { color-scheme: dark; }
-  body { margin: 0; background: #0d1117; color: #e6edf3; font: 14px system-ui, sans-serif; }
-  #bar { display: flex; gap: 8px; align-items: center; padding: 6px 10px; background: #161b22; border-bottom: 1px solid #30363d; font-size: 12px; }
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: #0d1117; color: #e6edf3; font: 14px system-ui, sans-serif; }
+  #bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 6px 10px; background: #161b22; border-bottom: 1px solid #30363d; font-size: 12px; }
   #bar a { color: #58a6ff; }
-  #main { display: flex; height: calc(100vh - 32px); }
-  #termwrap { flex: 1; min-width: 0; padding: 8px; }
+  #main { display: flex; flex: 1; min-height: 0; }
+  #termwrap { flex: 1; min-width: 0; padding: 8px; position: relative; }
+  #termwrap.driving { outline: 2px solid #8957e5; outline-offset: -2px; }
   #composer { width: 340px; display: flex; flex-direction: column; border-left: 1px solid #30363d; background: #10151c; }
   #cinput { flex: 1; background: transparent; color: #e6edf3; border: 0; padding: 10px; resize: none; outline: none; font: 14px/1.5 ui-monospace, Menlo, monospace; }
-  #cfoot { display: flex; gap: 8px; padding: 6px 10px; border-top: 1px solid #30363d; }
+  #cfoot { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 10px; border-top: 1px solid #30363d; }
   button { background: #21262d; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: 3px 10px; cursor: pointer; }
-  #run { background: #238636; border-color: #2ea043; color: #fff; }
+  button[hidden], #guardbar[hidden], #controlbar[hidden], #stage[hidden], #mutebtn[hidden] { display: none; }
+  #run, #crun { background: #238636; border-color: #2ea043; color: #fff; }
   #board { display: none; position: fixed; left: 0; right: 340px; bottom: 0; height: 200px; background: #10151c; border-top: 1px solid #30363d; overflow: auto; padding: 8px; }
   #board.on { display: block; }
   .card { display: inline-block; margin: 4px; padding: 6px 8px; border-radius: 8px; background: #21262d; }
   #status { color: #8b949e; }
+  #readertoggle.active, #voicebtn.active, #cambtn.active, #screenbtn.active { background: #1f6feb; border-color: #388bfd; }
+  #reader { display: none; position: absolute; inset: 0; background: #0d1117; overflow-y: auto; padding: 18px 24px; z-index: 4; }
+  #reader.on { display: block; }
+  #reader .md { max-width: 820px; margin: 0 auto; font: 15px/1.7 system-ui, sans-serif; }
+  #reader .md:empty::after { content: "Waiting for the agent to say something…"; color: #8b949e; }
+  #reader h1, #reader h2, #reader h3 { line-height: 1.3; margin: 1em 0 .4em; }
+  #reader p { margin: .5em 0; }
+  #reader ul { margin: .4em 0; padding-left: 22px; }
+  #reader pre { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 10px 12px; overflow-x: auto; font: 13px/1.5 ui-monospace, Menlo, monospace; white-space: pre; }
+  #reader code { background: #161b22; border-radius: 4px; padding: 1px 4px; font: 13px ui-monospace, Menlo, monospace; }
+  #reader pre code { background: none; padding: 0; }
+  #stage { position: absolute; top: 8px; right: 8px; z-index: 5; display: flex; flex-direction: column; gap: 6px; max-height: calc(100% - 16px); overflow-y: auto; }
+  #stage .tile { position: relative; width: 220px; background: #000; border: 1px solid #30363d; border-radius: 8px; overflow: hidden; }
+  #stage .tile.screen { width: 420px; }
+  #stage .tile video { display: block; width: 100%; height: auto; }
+  #stage .tile.desk { outline: 2px solid #a371f7; cursor: crosshair; }
+  #stage .tile small { position: absolute; left: 6px; bottom: 4px; background: rgba(0,0,0,.6); color: #e6edf3; padding: 1px 6px; border-radius: 4px; font-size: 11px; }
+  #guardbar, #controlbar { padding: 6px 10px; font-size: 12px; border-bottom: 1px solid #30363d; }
+  #guardbar { background: #3d1111; color: #ffa198; }
+  #controlbar { background: #161b22; color: #e6edf3; }
+  #guardbar button, #controlbar button { margin-left: 6px; }
   @media (max-width: 700px) {
     #main { flex-direction: column; }
+    #termwrap { min-height: 52vh; }
     #composer { width: auto; min-height: 30vh; border-left: 0; border-top: 1px solid #30363d; }
     #board { right: 0; }
+    #reader { padding: 14px 16px; }
   }
 </style>
 </head>
@@ -33,15 +58,38 @@
   <a href="/">← places</a>
   <span id="status">connecting…</span>
   <span id="role"></span>
+  <span id="controlchip"></span>
+  <button id="readertoggle" title="Read the agent output as clean text">📖 reader</button>
   <button id="boardtoggle">board</button>
+  <button id="voicebtn" title="Join the call. Media is peer to peer; only signaling rides the host.">📞 call</button>
+  <button id="mutebtn" hidden>mute</button>
+  <button id="cambtn" title="Camera">📷</button>
+  <button id="screenbtn" title="Share screen">🖥 share</button>
   <span id="join" style="margin-left:auto;color:#8b949e"></span>
 </div>
+<div id="guardbar" hidden>
+  <span id="guardtext"></span>
+  <button id="guardapprove" hidden>approve and run</button>
+  <button id="guardreject" hidden>reject</button>
+</div>
+<div id="controlbar" hidden>
+  <span id="controltext"></span>
+  <button id="reqctl" hidden>request control</button>
+  <button id="passctl" hidden>pass control</button>
+  <button id="takectl" hidden>take back</button>
+  <span id="requests"></span>
+</div>
 <div id="main">
-  <div id="termwrap"><div id="term"></div></div>
+  <div id="termwrap">
+    <div id="term"></div>
+    <div id="reader"><div class="md"></div></div>
+    <div id="stage" hidden></div>
+  </div>
   <div id="composer">
     <textarea id="cinput" placeholder="Compose the prompt. Participants write; Admin runs."></textarea>
     <div id="cfoot">
       <button id="run" hidden>▶ run</button>
+      <button id="crun" hidden>▶ run (control)</button>
       <button id="keys" hidden>type to terminal</button>
     </div>
   </div>

@@ -69,9 +69,23 @@ type Broker struct {
 	// sessions leave Gate nil and keep the original allowlist only.
 	Gate func(from, msgType, author string) bool
 
-	// OnHello, if set, fires for every accepted hello so the host
-	// server can bind a relay connection to a signed-in identity.
+	// OnHello, if set, fires for every hello so the host server can
+	// bind a relay connection to a signed-in identity.
 	OnHello func(from, author, identity string)
+
+	// OnTab, if set, fires after a hello commitment is accepted, with
+	// the public tab ID the host server uses for control and calls.
+	OnTab func(from, tabID, author string)
+
+	// OnRTC, if set, fires after a relay guest's call signal is
+	// accepted, so the host server can fan it out to local session
+	// pages. Classic one-shot sessions leave it nil.
+	OnRTC func(from, author, to, signal string)
+
+	// OnControl, if set, fires whenever the control holder changes
+	// (including a host-server SyncControl), so local pages stay in
+	// step with relay guests.
+	OnControl func(id, author string)
 
 	ctl control
 }
@@ -208,8 +222,13 @@ func (b *Broker) handle(from string, frame []byte) {
 		host := msg.Text != "" && b.isHost(msg.Text)
 		if !b.hello(msg.Token, msg.Author, host, from) {
 			b.Dropped.Add(1)
-		} else if host && b.Desktop {
-			b.sendControl() // tell everyone which screen share is the desktop
+		} else {
+			if b.OnTab != nil {
+				b.OnTab(from, msg.Token, msg.Author)
+			}
+			if host && b.Desktop {
+				b.sendControl() // tell everyone which screen share is the desktop
+			}
 		}
 	case "submit":
 		// Only the tab the host granted control can submit, by
@@ -250,6 +269,9 @@ func (b *Broker) handle(from string, frame []byte) {
 			return
 		}
 		_ = b.link.WriteControl(map[string]any{"type": "rtc", "from": from.id, "author": from.author, "to": msg.To, "signal": msg.Text})
+		if b.OnRTC != nil {
+			b.OnRTC(from.id, from.author, msg.To, msg.Text)
+		}
 	case "board-add":
 		// Cards capped at 2 KiB of text and 200 cards total.
 		if len(msg.Text) > 2<<10 || len(b.Board.Cards()) >= 200 {

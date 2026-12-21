@@ -88,6 +88,41 @@ func (b *Broker) TakeControl() {
 	b.sendControl()
 }
 
+// ControlID is the granted tab commitment, or "" when the host holds control.
+func (b *Broker) ControlID() string {
+	b.ctl.mu.Lock()
+	defer b.ctl.mu.Unlock()
+	return b.ctl.holder
+}
+
+// SyncControl publishes a host-server control grant. If id names a
+// registered relay tab, that tab becomes the holder; otherwise the
+// broker holder is cleared so a relay guest cannot submit, while guests
+// still see who holds control on the host page.
+func (b *Broker) SyncControl(id, author string) {
+	b.ctl.mu.Lock()
+	b.ctl.holder = ""
+	for _, t := range b.ctl.tabs {
+		if t.id == id {
+			b.ctl.holder = id
+			if author == "" {
+				author = t.author
+			}
+			break
+		}
+	}
+	desk := ""
+	if b.Desktop {
+		desk = b.ctl.hostTab
+	}
+	b.ctl.mu.Unlock()
+	msg := map[string]any{"type": "control", "id": id, "author": author}
+	if desk != "" {
+		msg["desktop"] = desk
+	}
+	_ = b.link.WriteControl(msg)
+}
+
 // Leave forgets the tab of the connection that left (presence leave), or
 // on an untagged relay (conn "") every tab announced under name. If one
 // of them held control, control returns to the host and Leave reports
@@ -121,6 +156,10 @@ func (b *Broker) sendControl() {
 	b.ctl.mu.Lock()
 	id, name := b.ctl.holder, b.holderNameLocked()
 	b.ctl.mu.Unlock()
+	b.sendControlAs(id, name)
+}
+
+func (b *Broker) sendControlAs(id, name string) {
 	msg := map[string]any{"type": "control", "id": id, "author": name}
 	if b.Desktop {
 		b.ctl.mu.Lock()
@@ -128,6 +167,9 @@ func (b *Broker) sendControl() {
 		b.ctl.mu.Unlock()
 	}
 	_ = b.link.WriteControl(msg)
+	if b.OnControl != nil {
+		b.OnControl(id, name)
+	}
 }
 
 func validTabID(id string) bool {

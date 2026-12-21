@@ -119,7 +119,9 @@ link. Open it, create a workspace, start a session, and invite people.
 Roles (Admin, Editor, Participant, Viewer, None) are enforced on the host.
 The default session policy is **stakeholder**: a Participant writes the
 prompt; only Admin runs it. Anonymous guest links still work and land as
-Participant.
+Participant. The host session page includes calls, reader mode,
+pass-control, and the prompt-guard banner. Viewers can read and join a
+call; they cannot take control or override a halt.
 
 Sessions can also publish the classic encrypted guest link through the
 relay, so a stakeholder joins exactly as before. The relay still sees

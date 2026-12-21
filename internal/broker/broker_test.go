@@ -548,3 +548,45 @@ func TestGateDropsDeniedOps(t *testing.T) {
 		t.Fatal("expected drop count")
 	}
 }
+
+func TestSyncControlGrantsRegisteredTabOnly(t *testing.T) {
+	guest, cipher, b := setup(t)
+	readCtrl(t, guest, cipher, "composer-snapshot")
+	secret := "tab-secret-sync"
+	sum := sha256.Sum256([]byte(secret))
+	id := hex.EncodeToString(sum[:])
+	send(t, guest, cipher, `{"type":"hello","author":"m","token":"`+id+`"}`)
+	deadline := time.Now().Add(5 * time.Second)
+	for b.CycleControl() != "m" {
+		if time.Now().After(deadline) {
+			t.Fatal("hello never registered")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	b.TakeControl()
+	got := make(chan string, 1)
+	b.OnControlSubmit = func(who string) { got <- who }
+	b.SyncControl(id, "m")
+	if b.ControlID() != id || b.ControlHolder() != "m" {
+		t.Fatalf("holder %q id %q", b.ControlHolder(), b.ControlID())
+	}
+	send(t, guest, cipher, `{"type":"submit","author":"m","token":"`+secret+`"}`)
+	select {
+	case who := <-got:
+		if who != "m" {
+			t.Fatalf("submit from %q", who)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("granted submit did not fire")
+	}
+	b.SyncControl("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "local")
+	if b.ControlID() != "" {
+		t.Fatal("unregistered local holder must clear the relay grant")
+	}
+	send(t, guest, cipher, `{"type":"submit","author":"m","token":"`+secret+`"}`)
+	select {
+	case who := <-got:
+		t.Fatalf("cleared submit fired for %q", who)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
