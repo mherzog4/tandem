@@ -531,3 +531,20 @@ func TestTabsBoundToConnections(t *testing.T) {
 	}
 	waitTabs(1)
 }
+
+func TestGateDropsDeniedOps(t *testing.T) {
+	guest, cipher, b := setup(t, func(b *Broker) {
+		b.Gate = func(from, msgType, author string) bool {
+			return msgType != "op"
+		}
+	})
+	readCtrl(t, guest, cipher, "composer-snapshot")
+	send(t, guest, cipher, `{"type":"op","op":{"author":"m","baseRev":0,"pos":0,"ins":"nope"}}`)
+	time.Sleep(150 * time.Millisecond)
+	if b.Doc.Text() != "" {
+		t.Fatalf("gated op applied: %q", b.Doc.Text())
+	}
+	if b.Dropped.Load() == 0 {
+		t.Fatal("expected drop count")
+	}
+}

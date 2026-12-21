@@ -97,6 +97,13 @@ func run() int {
 	if argv[0] == "room" {
 		return roomCmd(relay, argv[1:])
 	}
+	// Persistent Roam-style host: places, identities, multi-session workers.
+	if argv[0] == "serve" {
+		return serveCmd(relay, argv[1:])
+	}
+	if argv[0] == "plugin" {
+		return pluginCmd(argv[1:])
+	}
 
 	if *noShare {
 		relay = ""

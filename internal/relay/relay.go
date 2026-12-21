@@ -366,6 +366,16 @@ func (s *Server) serveHost(w http.ResponseWriter, r *http.Request) {
 						}
 					}
 					continue
+				case "drop":
+					sess.mu.Lock()
+					for g, id := range sess.connID {
+						if id == msg.CID {
+							_ = g.Close(websocket.StatusPolicyViolation, "access revoked")
+							break
+						}
+					}
+					sess.mu.Unlock()
+					continue
 				}
 			}
 		}

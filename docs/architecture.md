@@ -1,0 +1,101 @@
+# Tandem architecture (Roam-style host)
+
+Tandem is a self-hosted multiplayer workspace for coding-agent sessions.
+The host runs a persistent server on a machine you control. Places form a
+tree, things inherit down that tree, and wrapped CLI agents (Claude Code,
+Codex, pi, Gemini, Aider, or any command) run as isolated session workers.
+
+This document describes the host added in the Roam pivot. The original
+one-shot `tandem claude` path is unchanged; see [protocol.md](protocol.md).
+
+## Decisions
+
+1. **Stack.** Stay in Go. Do not rewrite to TypeScript or fork Pi Roam.
+2. **Agents.** Keep wrapping external CLI agents in a PTY. Do not build a
+   native LLM harness.
+3. **Auth and reach.** Identities, invites, groups, and roles live on the
+   host. The existing encrypted relay remains optional zero-knowledge
+   transport. Anonymous guest links still work.
+
+## Components
+
+```
+browser  ──HTTP/WS──►  tandem serve  ──PTY──►  claude / codex / pi / sh
+   │                      │
+   │                      ├── store (~/.tandem/data, 0700)
+   │                      ├── plugins (folder / HTTP / builtin)
+   │                      └── hostlink ──AES-GCM──► relay ──► guest browser
+   │
+   └── classic guest link (/s/<id>#k=…) still served by the relay
+```
+
+| Piece | Package | Role |
+|-------|---------|------|
+| Places tree + thing inheritance | `internal/places` | Global → workspace → session; config things flow down |
+| Durable store | `internal/store` | Atomic JSON snapshot, private data dir |
+| Identity, invites, RBAC | `internal/access` | Tokens, groups, grants, role ticks |
+| Session workers | `internal/worker`, `internal/ptywrap.Start` | One detached PTY per live session |
+| Plugins | `internal/plugin` | Manifest + process/HTTP/builtin, hot reload |
+| Host server | `internal/serve` | HTTP API, local session WS, relay attach |
+| Classic session | `cmd/tandem` + `internal/broker` | Unchanged one-shot wrap |
+
+## Places and things
+
+- **Global** is created on first `tandem serve`.
+- A **workspace** sits under Global or another workspace.
+- A **session** is a place that owns one wrapped CLI worker.
+- **Things** have a kind (`instructions`, `document`, `domain`, `agent`,
+  `env`, `defaults`) and a name. Configuration kinds inherit. A child
+  overrides by writing the same kind+name, or disables the inherited
+  thing. Documents stay in the place where they live.
+- The Domain Board still serializes to `DOMAIN.md` in a classic session.
+  On the host, a `domain` thing is the inherited form of that model.
+
+## Roles
+
+Roles: **Admin**, **Editor**, **Participant**, **Viewer**, **None**.
+A grant on a place holds for descendants unless a child overrides it or
+the child is **Private** (Private drops inheritance from above).
+
+Default session policy is **stakeholder** (Tandem's original invariant):
+
+| Role | Read | Compose | Write things | Submit / PTY |
+|------|------|---------|--------------|--------------|
+| Viewer | yes | no | no | no |
+| Participant | yes | yes | no | no |
+| Editor | yes | yes | yes | no (stakeholder) / yes (open) |
+| Admin | yes | yes | yes | yes |
+| None | no | no | no | no |
+
+Anonymous guest links receive **Participant** on that session, so a
+stakeholder can still write the prompt and cannot execute. Host-granted
+control (`Ctrl-]` on the classic path) is unchanged.
+
+The relay never sees bearer tokens or roles. After the host decrypts a
+guest frame it enforces RBAC, then applies the existing broker allowlist.
+
+## Sessions
+
+`POST /api/sessions` creates a session place, starts a detached PTY, and
+optionally connects to the relay so the classic guest client can join.
+Many sessions run at once; output is isolated. A browser reconnects to
+`/ws/session/<id>` and receives scrollback replay. A host restart marks
+previously running sessions exited (the PTY cannot survive the process).
+
+## Plugins
+
+See [plugins.md](plugins.md). Built-in `tandem.activity` plus the
+folder plugin `activity-log` demonstrate hooks, tools, panels, and
+reload without restarting the server.
+
+## CLI
+
+```
+tandem serve                 # foreground host on 127.0.0.1:8787
+tandem serve status
+tandem serve stop
+tandem serve --no-relay      # local only
+tandem claude                # classic one-shot session (unchanged)
+```
+
+Data directory: `$TANDEM_DATA_DIR` or `~/.tandem/data`.

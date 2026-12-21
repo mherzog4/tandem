@@ -1,0 +1,27 @@
+// Regression checks for the host shell: untrusted place data must not be
+// interpolated into HTML, and a workspace-only invitee must still see a tree.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+const src = readFileSync(new URL("./roam.js", import.meta.url), "utf8");
+
+test("thing kinds and names are not written with innerHTML", () => {
+  assert.equal(src.includes('c.innerHTML = "<b>" + th.kind'), false);
+  assert.match(src, /title\.textContent = th\.kind/);
+});
+
+test("session commands are not written with innerHTML", () => {
+  assert.equal(src.includes('card.innerHTML = "<b>Session</b>"'), false);
+  assert.match(src, /card\.textContent = "Session/);
+});
+
+test("grant subjects are written with textContent", () => {
+  assert.equal(src.includes('tr.innerHTML = "<td>" + g.subject'), false);
+  assert.match(src, /td\.textContent = text/);
+});
+
+test("tree renders visible roots when Global is hidden", () => {
+  assert.match(src, /function visibleRoots/);
+  assert.match(src, /visibleRoots\(\)\.forEach/);
+});

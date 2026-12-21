@@ -63,6 +63,16 @@ type Broker struct {
 	// host's own tab so the holder knows which screen share to drive.
 	Desktop bool
 
+	// Gate, if set, is asked before a guest message is applied. The
+	// host server uses it to enforce RBAC after decrypting a relay
+	// frame. Returning false drops the message. Classic one-shot
+	// sessions leave Gate nil and keep the original allowlist only.
+	Gate func(from, msgType, author string) bool
+
+	// OnHello, if set, fires for every accepted hello so the host
+	// server can bind a relay connection to a signed-in identity.
+	OnHello func(from, author, identity string)
+
 	ctl control
 }
 
@@ -111,6 +121,10 @@ type guestMsg struct {
 	Token    string `json:"token"`
 	// Voice signaling (WebRTC): target tab ID, or "*" for every tab.
 	To string `json:"to"`
+	// Identity is an optional host-issued bearer token. Classic guest
+	// links omit it and stay anonymous; the host server maps it to a
+	// user when present.
+	Identity string `json:"identity"`
 }
 
 // handle applies one guest frame. from is the sender's relay connection
@@ -122,6 +136,10 @@ func (b *Broker) handle(from string, frame []byte) {
 	}
 	var msg guestMsg
 	if err := json.Unmarshal(frame[1:], &msg); err != nil {
+		b.Dropped.Add(1)
+		return
+	}
+	if b.Gate != nil && !b.Gate(from, msg.Type, msg.Author) {
 		b.Dropped.Add(1)
 		return
 	}
@@ -184,6 +202,9 @@ func (b *Broker) handle(from string, frame []byte) {
 		// Control commitment: Token carries SHA-256(tab secret), hex.
 		// Text may carry the host capability, marking the host's own tab
 		// (its screen share is the desktop a controller drives).
+		if b.OnHello != nil {
+			b.OnHello(from, msg.Author, msg.Identity)
+		}
 		host := msg.Text != "" && b.isHost(msg.Text)
 		if !b.hello(msg.Token, msg.Author, host, from) {
 			b.Dropped.Add(1)

@@ -28,6 +28,9 @@ The properties that matter most:
   relay to recover plaintext or the key is in scope.
 - **Secret redaction** bypasses that leak masked content to guests.
 - **The email allowlist / recording consent** being circumvented.
+- **Host RBAC bypass.** A Viewer composing, a Participant submitting under
+  the stakeholder policy, a revoked invite still redeeming, or a role
+  grant ignored after the host decrypts a relay frame.
 - Relay denial-of-service beyond the built-in caps and rate limits.
 
 ## What's out of scope

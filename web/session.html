@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tandem session</title>
+<link rel="stylesheet" href="/static/vendor/xterm.min.css">
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #0d1117; color: #e6edf3; font: 14px system-ui, sans-serif; }
+  #bar { display: flex; gap: 8px; align-items: center; padding: 6px 10px; background: #161b22; border-bottom: 1px solid #30363d; font-size: 12px; }
+  #bar a { color: #58a6ff; }
+  #main { display: flex; height: calc(100vh - 32px); }
+  #termwrap { flex: 1; min-width: 0; padding: 8px; }
+  #composer { width: 340px; display: flex; flex-direction: column; border-left: 1px solid #30363d; background: #10151c; }
+  #cinput { flex: 1; background: transparent; color: #e6edf3; border: 0; padding: 10px; resize: none; outline: none; font: 14px/1.5 ui-monospace, Menlo, monospace; }
+  #cfoot { display: flex; gap: 8px; padding: 6px 10px; border-top: 1px solid #30363d; }
+  button { background: #21262d; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+  #run { background: #238636; border-color: #2ea043; color: #fff; }
+  #board { display: none; position: fixed; left: 0; right: 340px; bottom: 0; height: 200px; background: #10151c; border-top: 1px solid #30363d; overflow: auto; padding: 8px; }
+  #board.on { display: block; }
+  .card { display: inline-block; margin: 4px; padding: 6px 8px; border-radius: 8px; background: #21262d; }
+  #status { color: #8b949e; }
+  @media (max-width: 700px) {
+    #main { flex-direction: column; }
+    #composer { width: auto; min-height: 30vh; border-left: 0; border-top: 1px solid #30363d; }
+    #board { right: 0; }
+  }
+</style>
+</head>
+<body>
+<div id="bar">
+  <a href="/">← places</a>
+  <span id="status">connecting…</span>
+  <span id="role"></span>
+  <button id="boardtoggle">board</button>
+  <span id="join" style="margin-left:auto;color:#8b949e"></span>
+</div>
+<div id="main">
+  <div id="termwrap"><div id="term"></div></div>
+  <div id="composer">
+    <textarea id="cinput" placeholder="Compose the prompt. Participants write; Admin runs."></textarea>
+    <div id="cfoot">
+      <button id="run" hidden>▶ run</button>
+      <button id="keys" hidden>type to terminal</button>
+    </div>
+  </div>
+</div>
+<div id="board"></div>
+<script src="/static/vendor/xterm.min.js"></script>
+<script src="/static/lib.js"></script>
+<script src="/static/session.js"></script>
+</body>
+</html>
