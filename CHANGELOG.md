@@ -21,6 +21,13 @@ aims for [Semantic Versioning](https://semver.org/).
   reader mode, request/pass/revoke control (and optional desktop
   control), and prompt-guard approve/reject. Viewer/Participant/Editor/
   Admin/None are enforced on the socket and in the UI.
+- **Live presence roster.** The host shell and session page show who is
+  in a place or session, with tab counts, roles, and guest-link
+  visitors. Presence is RBAC-filtered; multi-tab close does not drop a
+  user who still has another tab open.
+- **Reconnect catch-up.** Host session sockets replay sequenced
+  scrollback; clients reset on replay and ignore stale frames. Tests
+  assert catch-up under active PTY output and the FR3 latency budget.
 
 ## [0.6.0] — 2026-12-18
 

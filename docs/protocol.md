@@ -171,10 +171,27 @@ secret:
 | `control-pass` / `control-revoke` / `control-deny` | Admin | grant, cycle, take back, or deny |
 | `submit` / `keys` / `desk` | Admin, or the tab holding control | guarded when the sender is a control holder |
 | `guard-approve` / `guard-reject` | Admin | run or dismiss a halted guest submit |
+| `ping` | Viewer+ | echoed as `pong` (host-session latency probe) |
 
-The host fans `rtc`, `control`, `chrome`, and `halted` to local pages
-and, when a relay link is attached, to classic guests. Classic guest
-frames stay on the encrypted allowlist above.
+The host fans `rtc`, `control`, `chrome`, `halted`, and `presence` to
+local pages and, when a relay link is attached, to classic guests.
+Classic guest frames stay on the encrypted allowlist above.
+
+Session `hello` includes `presence` (session + place rosters) and the
+current PTY `seq`. Replay and `pty` events carry `seq`. A reconnecting
+client resets on `replay` and ignores `pty` frames whose `seq` is not
+newer.
+
+Watch socket `/ws` (Viewer+ on at least one place):
+
+| Type | Direction | Effect |
+|------|-----------|--------|
+| `here` | client → host | announce the place this tab is viewing; ignored if the caller cannot read it |
+| `ping` | client → host | echoed as `pong` |
+| `presence-snapshot` | host → client | RBAC-filtered rosters for readable places and sessions |
+
+`GET /api/places/<id>/presence` and `GET /api/sessions/<id>/presence`
+return the same roster. Callers with `None` receive 403.
 
 ## Stable rooms
 

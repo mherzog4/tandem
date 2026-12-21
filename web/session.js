@@ -39,6 +39,9 @@
   let chrome = { holder: "", author: "", tabs: [], requests: [], halt: null };
   let iHaveControl = false;
   let deskTab = "";
+  let lastSeq = 0;
+  let roster = [];
+  const rosterEl = document.getElementById("roster");
 
   const hex = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
   const canProve = !!(crypto.subtle && crypto.subtle.digest);
@@ -113,8 +116,23 @@
     send({ type: "hello", author: name, token: myTab });
   }
 
+  function renderRoster(members) {
+    roster = members || [];
+    if (!rosterEl) return;
+    rosterEl.textContent = "";
+    roster.forEach((m) => {
+      const chip = document.createElement("span");
+      chip.className = "who";
+      const tabs = m.tabs > 1 ? " · " + m.tabs + " tabs" : "";
+      chip.textContent = (m.name || "guest") + " · " + (m.role || "") + tabs;
+      chip.title = (m.status || "") + (m.kind === "guest" ? " · guest link" : "");
+      rosterEl.appendChild(chip);
+    });
+  }
+
   function connect() {
     const proto = location.protocol === "https:" ? "wss" : "ws";
+    lastSeq = 0;
     ws = new WebSocket(proto + "://" + location.host + "/ws/session/" + encodeURIComponent(id) + "?token=" + encodeURIComponent(token));
     ws.onopen = () => { statusEl.textContent = "live"; helloSent = false; };
     ws.onclose = () => { statusEl.textContent = "disconnected"; setTimeout(connect, 1000); };
@@ -129,15 +147,21 @@
         if (msg.status === "exited") statusEl.textContent = "exited";
         if (msg.joinUrl) document.getElementById("join").textContent = "guest link ready";
         if (msg.chrome) chrome = Object.assign(chrome, msg.chrome);
+        if (msg.presence && msg.presence.session) renderRoster(msg.presence.session);
         applyCaps();
         renderChrome();
         announce();
         if (!canProve) statusEl.textContent = "live · calls and control need HTTPS";
         return;
       }
+      if (msg.type === "pong") return;
       if (msg.type === "replay" || msg.type === "pty") {
+        const seq = Number(msg.seq) || 0;
+        if (msg.type === "pty" && seq && lastSeq && seq <= lastSeq) return;
         const raw = atob(msg.data || "");
+        if (msg.type === "replay") term.reset();
         term.write(raw);
+        if (seq) lastSeq = seq;
         return;
       }
       if (msg.type === "composer-snapshot") {
@@ -189,6 +213,7 @@
       rtcChain = rtcChain.then(() => onRTC(c)).catch(() => {});
     }
     if (c.type === "submitted") statusEl.textContent = "ran";
+    if (c.type === "presence") renderRoster(c.roster || []);
   }
 
   function send(obj) {

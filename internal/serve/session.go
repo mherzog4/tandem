@@ -1,10 +1,12 @@
 package serve
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -16,6 +18,17 @@ import (
 	"github.com/mherzog4/tandem/internal/store"
 	"github.com/mherzog4/tandem/internal/worker"
 )
+
+type wsOut struct {
+	conn *websocket.Conn
+	mu   sync.Mutex
+}
+
+func (o *wsOut) send(ctx context.Context, b []byte) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.conn.Write(ctx, websocket.MessageText, b)
+}
 
 func osGetwd() (string, error) { return os.Getwd() }
 func timeNow() time.Time       { return time.Now().UTC() }
@@ -36,14 +49,16 @@ func (s *Server) attachHub(live *worker.Live, placeID string) {
 		b.Desktop = s.desk != nil
 		b.OnHello = func(from, author, identity string) {
 			h.mu.Lock()
-			defer h.mu.Unlock()
 			if identity != "" {
 				if p, err := access.Lookup(s.store.Snapshot(), identity); err == nil {
 					h.idents[from] = p
+					h.mu.Unlock()
+					s.noteRelayIdentity(live.Meta.ID, placeID, from, p, author)
 					return
 				}
 			}
 			h.idents[from] = access.GuestPrincipal()
+			h.mu.Unlock()
 		}
 		b.OnTab = func(from, tabID, author string) {
 			h.mu.Lock()
@@ -99,8 +114,10 @@ func (s *Server) attachHub(live *worker.Live, placeID string) {
 				if _, ok := h.idents[conn]; !ok {
 					h.idents[conn] = access.GuestPrincipal()
 				}
+				p := h.idents[conn]
 				h.mu.Unlock()
 				s.plugins.Hook("guest-joined", map[string]any{"name": name, "session": live.Meta.ID})
+				s.joinRelayPresence(live.Meta.ID, placeID, conn, name, p)
 			} else {
 				s.plugins.Hook("guest-left", map[string]any{"name": name, "session": live.Meta.ID})
 				b.Leave(name, conn) // a leaving controller hands control back
@@ -108,6 +125,8 @@ func (s *Server) attachHub(live *worker.Live, placeID string) {
 				delete(h.idents, conn)
 				h.mu.Unlock()
 				h.chromeLeave("relay:" + conn)
+				s.presence.leave("relay:" + live.Meta.ID + ":" + conn)
+				s.broadcastPresence()
 			}
 		}
 	}
@@ -199,36 +218,26 @@ func (s *Server) serveSessionWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
+	out := &wsOut{conn: conn}
 	connID := store.NewID()
 	h.mu.Lock()
 	h.locals[conn] = p
 	h.connIDs[conn] = connID
 	h.mu.Unlock()
+	role := access.EffectiveRole(st, p, h.placeID, "")
+	presID := "local:" + id + ":" + connID
+	s.presence.join(presenceConnFrom(presID, p, h.placeID, id, presenceInSession, role))
 	defer func() {
 		h.chromeLeave("local:" + connID)
 		h.mu.Lock()
 		delete(h.locals, conn)
 		delete(h.connIDs, conn)
 		h.mu.Unlock()
+		s.presence.leave(presID)
+		s.broadcastPresence()
 	}()
 
-	role := access.EffectiveRole(st, p, h.placeID, "")
-	helloBody := map[string]any{
-		"type": "hello", "role": role, "name": p.User.Name,
-		"policy": policyOf(st, h.placeID),
-		"status": h.live.Status().Status,
-		"caps":   CapsFor(role, policyOf(st, h.placeID)),
-		"chrome": h.chromeSnapshot(),
-	}
-	if access.Can(st, p, h.placeID, "", model.TickAdmin) {
-		helloBody["joinUrl"] = h.live.Status().JoinURL
-	}
-	hello, _ := json.Marshal(helloBody)
-	_ = conn.Write(r.Context(), websocket.MessageText, hello)
-
-	ch := h.live.Subscribe()
-	defer h.live.Unsubscribe(ch)
-
+	// Read immediately so a tab hello cannot race a slow presence fan-out.
 	errCh := make(chan error, 1)
 	go func() {
 		for {
@@ -237,9 +246,32 @@ func (s *Server) serveSessionWS(w http.ResponseWriter, r *http.Request) {
 				errCh <- err
 				return
 			}
+			if s.handleSessionPing(out, r, data) {
+				continue
+			}
 			s.handleLocal(h, p, conn, data)
 		}
 	}()
+
+	s.broadcastPresence()
+
+	helloBody := map[string]any{
+		"type": "hello", "role": role, "name": p.User.Name,
+		"policy":   policyOf(st, h.placeID),
+		"status":   h.live.Status().Status,
+		"caps":     CapsFor(role, policyOf(st, h.placeID)),
+		"chrome":   h.chromeSnapshot(),
+		"presence": s.sessionPresencePayload(p, h),
+		"seq":      h.live.Seq(),
+	}
+	if access.Can(st, p, h.placeID, "", model.TickAdmin) {
+		helloBody["joinUrl"] = h.live.Status().JoinURL
+	}
+	hello, _ := json.Marshal(helloBody)
+	_ = out.send(r.Context(), hello)
+
+	ch := h.live.Subscribe()
+	defer h.live.Unsubscribe(ch)
 	for {
 		select {
 		case <-r.Context().Done():
@@ -255,11 +287,66 @@ func (s *Server) serveSessionWS(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			b, _ := json.Marshal(ev)
-			if err := conn.Write(r.Context(), websocket.MessageText, b); err != nil {
+			if err := out.send(r.Context(), b); err != nil {
 				return
 			}
 		}
 	}
+}
+
+func (s *Server) handleSessionPing(out *wsOut, r *http.Request, data []byte) bool {
+	var msg struct {
+		Type string  `json:"type"`
+		T    float64 `json:"t"`
+	}
+	if json.Unmarshal(data, &msg) != nil || msg.Type != "ping" {
+		return false
+	}
+	b, _ := json.Marshal(map[string]any{"type": "pong", "t": msg.T})
+	_ = out.send(r.Context(), b)
+	return true
+}
+
+func (s *Server) joinRelayPresence(sessionID, placeID, conn, name string, p access.Principal) {
+	if p.Guest || p.Subject == "" || p.Subject == model.GuestSubject {
+		p = access.GuestPrincipal()
+		p.Subject = "guest:" + sessionID + ":" + conn
+		if name != "" {
+			p.User.Name = name
+		}
+	}
+	role := access.EffectiveRole(s.store.Snapshot(), p, placeID, "")
+	if role == model.RoleNone {
+		return
+	}
+	c := presenceConnFrom("relay:"+sessionID+":"+conn, p, placeID, sessionID, presenceInSession, role)
+	if name != "" {
+		c.name = name
+	}
+	s.presence.join(c)
+	s.broadcastPresence()
+}
+
+func (s *Server) noteRelayIdentity(sessionID, placeID, conn string, p access.Principal, author string) {
+	role := access.EffectiveRole(s.store.Snapshot(), p, placeID, "")
+	id := "relay:" + sessionID + ":" + conn
+	if _, ok := s.presence.get(id); !ok {
+		s.joinRelayPresence(sessionID, placeID, conn, author, p)
+		return
+	}
+	s.presence.update(id, func(c *presenceConn) {
+		c.principal = p
+		c.subject = p.Subject
+		c.memberID = memberIDOf(p)
+		c.kind = kindOf(p)
+		c.role = role
+		if p.User.Name != "" {
+			c.name = p.User.Name
+		} else if author != "" {
+			c.name = author
+		}
+	})
+	s.broadcastPresence()
 }
 
 func (s *Server) handleLocal(h *hub, p access.Principal, conn *websocket.Conn, data []byte) {

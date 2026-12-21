@@ -50,10 +50,18 @@ type Server struct {
 
 	mu       sync.Mutex
 	hubs     map[string]*hub // session id -> live wiring
-	watchers map[chan []byte]struct{}
+	watchers map[*watcher]struct{}
+	presence *presenceState
 	ownerTok string
 	guard    *guard.Guard
 	desk     *desktop.Driver
+}
+
+type watcher struct {
+	id   string
+	ch   chan []byte
+	p    access.Principal
+	conn *websocket.Conn
 }
 
 type hub struct {
@@ -112,7 +120,8 @@ func New(opt Options) (*Server, error) {
 		workers:  worker.NewManager(opt.Relay),
 		plugins:  pm,
 		hubs:     map[string]*hub{},
-		watchers: map[chan []byte]struct{}{},
+		watchers: map[*watcher]struct{}{},
+		presence: newPresence(),
 		ownerTok: ownerTok,
 		guard:    guard.New(),
 	}
@@ -278,16 +287,42 @@ func readJSON(r *http.Request, v any) error {
 
 func (s *Server) notify() {
 	s.dropRevokedGuests()
-	snap := s.publicState(access.Principal{User: model.User{Owner: true}, Subject: "owner"})
-	b, _ := json.Marshal(map[string]any{"type": "state", "state": snap})
+	s.refreshPresenceRoles()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	for ch := range s.watchers {
-		select {
-		case ch <- b:
-		default:
-		}
+	watchers := make([]*watcher, 0, len(s.watchers))
+	for w := range s.watchers {
+		watchers = append(watchers, w)
 	}
+	s.mu.Unlock()
+	for _, w := range watchers {
+		b, _ := json.Marshal(map[string]any{"type": "state", "state": s.publicState(w.p)})
+		s.pushWatch(w, b)
+		snap, _ := json.Marshal(s.presenceSnapshot(w.p))
+		s.pushWatch(w, snap)
+	}
+	s.pushSessionPresence()
+}
+
+func (s *Server) pushWatch(w *watcher, b []byte) {
+	select {
+	case w.ch <- b:
+	default:
+		// Slow watcher: drop the frame. The next notify or presence
+		// snapshot restores the roster; the watch loop also refilters.
+	}
+}
+
+func (s *Server) refreshPresenceRoles() {
+	st := s.store.Snapshot()
+	s.presence.each(func(c presenceConn) {
+		if c.placeID == "" {
+			return
+		}
+		role := access.EffectiveRole(st, c.principal, c.placeID, "")
+		if role != c.role {
+			s.presence.update(c.id, func(pc *presenceConn) { pc.role = role })
+		}
+	})
 }
 
 func (s *Server) dropRevokedGuests() {
@@ -329,29 +364,90 @@ func (s *Server) serveWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
-	ch := make(chan []byte, 8)
+	wt := &watcher{id: store.NewID(), ch: make(chan []byte, 32), p: p, conn: conn}
 	s.mu.Lock()
-	s.watchers[ch] = struct{}{}
+	s.watchers[wt] = struct{}{}
 	s.mu.Unlock()
+	placeID := ""
+	if gid := globalID(s.store.Snapshot()); gid != "" && s.canSeePresence(p, gid) {
+		placeID = gid
+	}
+	role := model.RoleNone
+	if placeID != "" {
+		role = access.EffectiveRole(s.store.Snapshot(), p, placeID, "")
+	}
+	s.presence.join(presenceConnFrom("watch:"+wt.id, p, placeID, "", presenceWatching, role))
+	s.broadcastPresence()
 	defer func() {
 		s.mu.Lock()
-		delete(s.watchers, ch)
+		delete(s.watchers, wt)
 		s.mu.Unlock()
+		s.presence.leave("watch:" + wt.id)
+		s.broadcastPresence()
 	}()
+
 	hello, _ := json.Marshal(map[string]any{"type": "state", "state": s.publicState(p)})
 	_ = conn.Write(r.Context(), websocket.MessageText, hello)
+	snap, _ := json.Marshal(s.presenceSnapshot(p))
+	_ = conn.Write(r.Context(), websocket.MessageText, snap)
+
+	errCh := make(chan error, 1)
+	go func() {
+		for {
+			_, data, err := conn.Read(r.Context())
+			if err != nil {
+				errCh <- err
+				return
+			}
+			s.handleWatch(wt, data)
+		}
+	}()
 	for {
 		select {
 		case <-r.Context().Done():
 			return
-		case msg := <-ch:
-			// Re-filter per principal so a role change hides places.
-			filtered, _ := json.Marshal(map[string]any{"type": "state", "state": s.publicState(p)})
-			_ = msg
-			if err := conn.Write(r.Context(), websocket.MessageText, filtered); err != nil {
+		case err := <-errCh:
+			_ = err
+			return
+		case msg := <-wt.ch:
+			out := msg
+			var peek map[string]any
+			if json.Unmarshal(msg, &peek) == nil && peek["type"] == "state" {
+				filtered, _ := json.Marshal(map[string]any{"type": "state", "state": s.publicState(p)})
+				out = filtered
+			}
+			if err := conn.Write(r.Context(), websocket.MessageText, out); err != nil {
 				return
 			}
 		}
+	}
+}
+
+func (s *Server) handleWatch(wt *watcher, data []byte) {
+	var msg struct {
+		Type    string  `json:"type"`
+		PlaceID string  `json:"placeId"`
+		T       float64 `json:"t"`
+	}
+	if json.Unmarshal(data, &msg) != nil {
+		return
+	}
+	switch msg.Type {
+	case "ping":
+		b, _ := json.Marshal(map[string]any{"type": "pong", "t": msg.T})
+		s.pushWatch(wt, b)
+	case "here":
+		if msg.PlaceID == "" || !s.canSeePresence(wt.p, msg.PlaceID) {
+			return
+		}
+		role := access.EffectiveRole(s.store.Snapshot(), wt.p, msg.PlaceID, "")
+		s.presence.update("watch:"+wt.id, func(c *presenceConn) {
+			c.placeID = msg.PlaceID
+			c.sessionID = ""
+			c.status = presenceWatching
+			c.role = role
+		})
+		s.broadcastPresence()
 	}
 }
 

@@ -20,7 +20,10 @@ import (
 	"github.com/mherzog4/tandem/internal/store"
 )
 
-const scrollMax = 2 << 20
+const (
+	scrollMax = 2 << 20
+	subBuf    = 256
+)
 
 // Live is one running (or recently exited) session.
 type Live struct {
@@ -33,6 +36,7 @@ type Live struct {
 	mu        sync.Mutex
 	pty       *ptywrap.Session
 	scroll    []byte
+	seq       uint64
 	subs      map[chan Event]struct{}
 	link      *hostlink.Link
 	hostToken string
@@ -41,10 +45,14 @@ type Live struct {
 }
 
 // Event is a live update pushed to local subscribers.
+// Seq is the PTY chunk sequence: replay carries the last included
+// chunk, and later pty events are strictly greater. Clients reset on
+// replay and ignore pty frames whose seq is not newer.
 type Event struct {
 	Type string `json:"type"`
 	Data string `json:"data,omitempty"` // base64 PTY bytes
 	JSON any    `json:"json,omitempty"`
+	Seq  uint64 `json:"seq,omitempty"`
 }
 
 // Manager tracks live sessions.
@@ -90,12 +98,14 @@ func (m *Manager) Start(meta model.Session) (*Live, error) {
 		if over := len(lv.scroll) - scrollMax; over > 0 {
 			lv.scroll = lv.scroll[over:]
 		}
+		lv.seq++
+		seq := lv.seq
 		link := lv.link
 		lv.mu.Unlock()
 		if link != nil {
 			_, _ = link.Write(p)
 		}
-		lv.broadcast(Event{Type: "pty", Data: base64.StdEncoding.EncodeToString(p)})
+		lv.broadcast(Event{Type: "pty", Data: base64.StdEncoding.EncodeToString(p), Seq: seq})
 		return len(p), nil
 	}))
 	lv.Meta.Status = "running"
@@ -187,15 +197,18 @@ func (m *Manager) CloseAll() {
 }
 
 // Subscribe registers for live events. Caller must Unsubscribe.
+// Replay is enqueued under the same lock that registers the subscriber,
+// so a reconnecting client sees a contiguous snapshot followed by live
+// frames with strictly greater sequence numbers — no gap, no overlap.
 func (lv *Live) Subscribe() chan Event {
-	ch := make(chan Event, 64)
+	ch := make(chan Event, subBuf)
 	lv.mu.Lock()
 	lv.subs[ch] = struct{}{}
 	snap := append([]byte(nil), lv.scroll...)
+	// Replay is queued before unlock so a concurrent PTY chunk cannot
+	// land on this subscriber ahead of the snapshot.
+	ch <- Event{Type: "replay", Data: base64.StdEncoding.EncodeToString(snap), Seq: lv.seq}
 	lv.mu.Unlock()
-	if len(snap) > 0 {
-		ch <- Event{Type: "replay", Data: base64.StdEncoding.EncodeToString(snap)}
-	}
 	ch <- Event{Type: "composer-snapshot", JSON: lv.Doc.Snapshot()}
 	ch <- Event{Type: "board-state", JSON: lv.Board.Cards()}
 	return ch
@@ -214,8 +227,20 @@ func (lv *Live) broadcast(ev Event) {
 		select {
 		case ch <- ev:
 		default:
+			// Slow subscriber: drop it so the socket closes and the
+			// client reconnects into a fresh replay instead of a
+			// garbled hole in the terminal stream.
+			delete(lv.subs, ch)
+			close(ch)
 		}
 	}
+}
+
+// Seq is the last PTY chunk sequence written to scrollback.
+func (lv *Live) Seq() uint64 {
+	lv.mu.Lock()
+	defer lv.mu.Unlock()
+	return lv.seq
 }
 
 // BroadcastJSON sends a control event to local subscribers and the relay.
