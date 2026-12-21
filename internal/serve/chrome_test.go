@@ -336,6 +336,7 @@ func TestControlSubmitWritesPrompt(t *testing.T) {
 	_ = wsReadUntil(t, guest, func(m map[string]any) bool { return m["type"] == "hello" })
 	secret, id := tabSecret("submit-tab-secret-0001")
 	wsSend(t, guest, map[string]any{"type": "hello", "author": "Pat", "token": id})
+	_ = wsReadUntil(t, guest, func(m map[string]any) bool { return m["type"] == "chrome" })
 	wsSend(t, admin, map[string]any{"type": "control-pass", "id": id})
 	_ = wsReadUntil(t, guest, func(m map[string]any) bool { return m["type"] == "control" && m["id"] == id })
 	wsSend(t, guest, map[string]any{
@@ -378,6 +379,7 @@ func TestApproveHaltRequiresMatchingIDAndText(t *testing.T) {
 	_ = wsReadUntil(t, guest, func(m map[string]any) bool { return m["type"] == "hello" })
 	secret, id := tabSecret("halt-tab-secret-000001")
 	wsSend(t, guest, map[string]any{"type": "hello", "author": "Pat", "token": id})
+	_ = wsReadUntil(t, guest, func(m map[string]any) bool { return m["type"] == "chrome" })
 	wsSend(t, admin, map[string]any{"type": "control-pass", "id": id})
 	_ = wsReadUntil(t, guest, func(m map[string]any) bool { return m["type"] == "control" && m["id"] == id })
 	wsSend(t, guest, map[string]any{
