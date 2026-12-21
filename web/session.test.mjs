@@ -54,3 +54,10 @@ test("guard approve and reject send the halt id", () => {
   assert.match(src, /guard-approve", id: chrome\.halt/);
   assert.match(src, /guard-reject", id: chrome\.halt/);
 });
+
+test("reconnect resets the terminal on replay and tracks seq", () => {
+  assert.match(src, /if \(msg\.type === "replay"\) term\.reset\(\)/);
+  assert.match(src, /seq <= lastSeq/);
+  assert.match(html, /id="roster"/);
+  assert.match(src, /c\.type === "presence"/);
+});

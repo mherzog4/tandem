@@ -119,7 +119,26 @@
     return html;
   }
 
-  const lib = { FRAME_PTY, FRAME_CTRL, FRAME_REPLAY, b64urlDecode, importKey, sealFrame, openFrame, rebase, diffOp, sessionCaps, mdToHtml };
+  // applySessionOutput reconstructs a host-session terminal byte stream
+  // from replay/pty events. Replay resets; pty frames with a stale or
+  // duplicate seq are ignored so reconnect catch-up cannot double-write.
+  function applySessionOutput(state, msg) {
+    const next = { bytes: state && state.bytes ? state.bytes : "", seq: state && state.seq ? state.seq : 0 };
+    if (!msg || (msg.type !== "replay" && msg.type !== "pty")) return next;
+    const chunk = msg.plain != null ? String(msg.plain) : "";
+    const seq = Number(msg.seq) || 0;
+    if (msg.type === "replay") {
+      next.bytes = chunk;
+      next.seq = seq;
+      return next;
+    }
+    if (seq && next.seq && seq <= next.seq) return next;
+    next.bytes += chunk;
+    if (seq) next.seq = seq;
+    return next;
+  }
+
+  const lib = { FRAME_PTY, FRAME_CTRL, FRAME_REPLAY, b64urlDecode, importKey, sealFrame, openFrame, rebase, diffOp, sessionCaps, mdToHtml, applySessionOutput };
   root.TandemLib = lib;
   if (typeof module !== "undefined" && module.exports) module.exports = lib;
 })(typeof globalThis !== "undefined" ? globalThis : this);

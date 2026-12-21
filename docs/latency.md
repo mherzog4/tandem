@@ -32,3 +32,23 @@ Loopback establishes the software-stack floor: sealing, relay
 forwarding, daemon echo, and unsealing cost ≈4 ms worst-case. The FR3
 budget is therefore dominated by network RTT; a same-continent link
 (~20–60 ms RTT) lands well inside p50 < 100 ms.
+
+## Host session path (`tandem serve`)
+
+Signed-in session pages talk plaintext JSON to `/ws/session/<id>`.
+The same FR3 budget applies: terminal echo and ping/pong one-way
+latency p50 < 100 ms, p95 < 250 ms. A reconnecting tab must catch up
+scrollback, composer, board, chrome, and presence without dropped
+frames, garbled sequences, or duplicate replay.
+
+`internal/serve` tests measure:
+
+- session and watch ping/pong one-way latency (RTT/2) against the
+  p50/p95 targets above
+- reconnect catch-up time until replay arrives, against the p95 budget
+- reconstructed terminal bytes after disconnect under active PTY
+  output (each marker line once, end-to-end match with scrollback)
+
+Replay carries the last included PTY sequence. Live `pty` frames are
+strictly greater. The session page calls `term.reset()` on replay and
+ignores stale sequence numbers.

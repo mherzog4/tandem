@@ -93,8 +93,21 @@ guest frame it enforces RBAC, then applies the existing broker allowlist.
 `POST /api/sessions` creates a session place, starts a detached PTY, and
 optionally connects to the relay so the classic guest client can join.
 Many sessions run at once; output is isolated. A browser reconnects to
-`/ws/session/<id>` and receives scrollback replay. A host restart marks
-previously running sessions exited (the PTY cannot survive the process).
+`/ws/session/<id>` and receives a sequenced scrollback replay: the
+client resets the terminal, then applies only newer PTY frames. A host
+restart marks previously running sessions exited (the PTY cannot
+survive the process).
+
+## Presence
+
+The host tracks live sockets per place and per session: signed-in watch
+tabs (`/ws`), local session pages (`/ws/session/<id>`), and attached
+relay guests. Rosters deduplicate by identity and count tabs, so closing
+one tab does not drop a person who still has another tab open. Join,
+leave, tab count, role, and status (`watching` / `in-session`) fan out
+on the watch channel and the session socket. A principal receives
+presence only for places they can read (`Viewer` and above). `None`
+cannot subscribe and receives an empty roster.
 
 The host session page carries classic chrome: WebRTC calls (signaling
 on the session socket, media peer to peer; ICE from `GET /ice`), reader

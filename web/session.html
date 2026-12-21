@@ -23,6 +23,8 @@
   #board.on { display: block; }
   .card { display: inline-block; margin: 4px; padding: 6px 8px; border-radius: 8px; background: #21262d; }
   #status { color: #8b949e; }
+  #roster { display: flex; gap: 6px; flex-wrap: wrap; }
+  #roster .who { background: #21262d; border: 1px solid #30363d; border-radius: 999px; padding: 1px 8px; color: #e6edf3; }
   #readertoggle.active, #voicebtn.active, #cambtn.active, #screenbtn.active { background: #1f6feb; border-color: #388bfd; }
   #reader { display: none; position: absolute; inset: 0; background: #0d1117; overflow-y: auto; padding: 18px 24px; z-index: 4; }
   #reader.on { display: block; }
@@ -58,6 +60,7 @@
   <a href="/">← places</a>
   <span id="status">connecting…</span>
   <span id="role"></span>
+  <span id="roster"></span>
   <span id="controlchip"></span>
   <button id="readertoggle" title="Read the agent output as clean text">📖 reader</button>
   <button id="boardtoggle">board</button>

@@ -25,3 +25,10 @@ test("tree renders visible roots when Global is hidden", () => {
   assert.match(src, /function visibleRoots/);
   assert.match(src, /visibleRoots\(\)\.forEach/);
 });
+
+test("place presence is rendered with textContent and here is announced", () => {
+  assert.match(src, /presence-snapshot/);
+  assert.match(src, /type: "here"/);
+  assert.match(src, /name\.textContent = m\.name/);
+  assert.equal(src.includes("el.innerHTML = members"), false);
+});

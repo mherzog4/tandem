@@ -4,9 +4,14 @@ Slice 1 (PR #117) shipped a persistent host, places, inherited things,
 identities/invites/RBAC, multi-session CLI workers, a web shell, and a
 minimal plugin API. Classic `tandem claude` sessions stay supported.
 
-Slice 2 ports classic session chrome onto the host session page:
-calls, reader mode, pass-control / desktop control, and prompt-guard UI,
-with the host RBAC matrix enforced on the WebSocket and in the UI.
+Slice 2 (PR #118) is merged: classic session chrome on the host session
+page — calls, reader mode, pass-control / desktop control, and
+prompt-guard UI — with the host RBAC matrix enforced on the WebSocket
+and in the UI.
+
+Slice 3 is implemented: a live presence roster per place and session,
+RBAC-filtered presence events, multi-tab deduplication, and reconnect
+catch-up tests against the latency targets in [latency.md](latency.md).
 
 Remaining work, mapped from the gap analysis:
 
@@ -15,7 +20,7 @@ Remaining work, mapped from the gap analysis:
 | M0 Direction and scaffold | Done | Decision record in README + architecture.md |
 | M1 Server, places, persistence | Done | Places survive restart; data dir is 0700 |
 | M2 Identity, invites, roles | Done | Permission matrix tests; revoked invites fail closed |
-| M3 Live shared state and presence | Partial | Local WS + watch channel; richer presence/latency work remains |
+| M3 Live shared state and presence | Done | Live roster per place/session; reconnect catch-up + latency tests |
 | M4 Sessions and agent harness | Partial | Wrapped CLI workers, not a native harness (by decision) |
 | M5 Multiplayer session UX | Partial | Host session page now has calls, reader, pass-control, and guard UI; chat mode and @mentions remain |
 | M6 Plugin system | Partial | Folder/HTTP/builtin + reload; npm/git install remains |
@@ -25,10 +30,8 @@ Remaining work, mapped from the gap analysis:
 
 Suggested next PRs:
 
-1. Live presence roster per place and reconnect catch-up tests against
-   the latency targets in [latency.md](latency.md).
-2. Plugin install from a folder path or git URL, plus a Domain Board
+1. Plugin install from a folder path or git URL, plus a Domain Board
    plugin that writes `DOMAIN.md`.
-3. SSH machine places and persistent terminals.
-4. Chat mode: people talk in the session; the wrapped agent runs only
+2. SSH machine places and persistent terminals.
+3. Chat mode: people talk in the session; the wrapped agent runs only
    when an Admin submits.

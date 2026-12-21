@@ -5,6 +5,8 @@
   let token = localStorage.getItem(TOKEN_KEY) || "";
   let state = { places: [], sessions: [], plugins: [], me: {} };
   let current = null;
+  let watchWS = null;
+  let presence = { places: {}, sessions: {} };
 
   const $ = (id) => document.getElementById(id);
 
@@ -90,6 +92,8 @@
   function watch() {
     const proto = location.protocol === "https:" ? "wss" : "ws";
     const ws = new WebSocket(proto + "://" + location.host + "/ws?token=" + encodeURIComponent(token));
+    watchWS = ws;
+    ws.onopen = () => { if (current) sendHere(current); };
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
@@ -99,9 +103,51 @@
           renderPlugins();
           if (current) openPlace(current, true);
         }
+        if (msg.type === "presence-snapshot") {
+          presence = { places: msg.places || {}, sessions: msg.sessions || {} };
+          renderTree();
+          renderPresence();
+        }
       } catch {}
     };
-    ws.onclose = () => setTimeout(watch, 1500);
+    ws.onclose = () => { watchWS = null; setTimeout(watch, 1500); };
+  }
+
+  function sendHere(placeId) {
+    if (watchWS && watchWS.readyState === 1 && placeId) {
+      watchWS.send(JSON.stringify({ type: "here", placeId }));
+    }
+  }
+
+  function membersAt(placeId) {
+    return (presence.places && presence.places[placeId]) || [];
+  }
+
+  function renderPresence() {
+    const el = $("presence");
+    if (!el) return;
+    el.innerHTML = "";
+    const members = current ? membersAt(current) : [];
+    if (!members.length) {
+      const empty = document.createElement("p");
+      empty.className = "muted";
+      empty.textContent = "Nobody else is here right now.";
+      el.appendChild(empty);
+      return;
+    }
+    members.forEach((m) => {
+      const row = document.createElement("div");
+      row.className = "card";
+      const name = document.createElement("b");
+      name.textContent = m.name || "guest";
+      row.appendChild(name);
+      const meta = document.createElement("div");
+      meta.className = "muted";
+      const tabs = m.tabs > 1 ? " · " + m.tabs + " tabs" : "";
+      meta.textContent = (m.role || "") + " · " + (m.status || "watching") + tabs + (m.kind === "guest" ? " · guest link" : "");
+      row.appendChild(meta);
+      el.appendChild(row);
+    });
   }
 
   function childrenOf(id) {
@@ -122,7 +168,8 @@
       d.style.paddingLeft = 6 + depth * 12 + "px";
       d.textContent = place.name;
       const k = document.createElement("small");
-      k.textContent = place.kind;
+      const n = membersAt(place.id).length;
+      k.textContent = place.kind + (n ? " · " + n : "");
       d.appendChild(k);
       d.onclick = () => openPlace(place.id);
       el.appendChild(d);
@@ -133,8 +180,13 @@
 
   async function openPlace(id, quiet) {
     current = id;
+    sendHere(id);
     renderTree();
     const detail = await api("/api/places/" + id);
+    if (detail.presence) {
+      presence.places = presence.places || {};
+      presence.places[id] = detail.presence;
+    }
     $("title").textContent = detail.place.name;
     $("blurb").textContent = (detail.path || []).map((p) => p.name).join(" / ") + " · role " + detail.role;
     const view = $("placeview");
@@ -153,6 +205,7 @@
       actions.append(b1, b2);
     }
     view.appendChild(actions);
+    renderPresence();
 
     const sess = (state.sessions || []).find((s) => s.placeId === id);
     if (sess) {

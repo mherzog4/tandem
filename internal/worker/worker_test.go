@@ -61,6 +61,88 @@ func TestSubscribeReceivesReplayAndLive(t *testing.T) {
 	}
 }
 
+func TestSubscribeSeqNoOverlap(t *testing.T) {
+	m := NewManager("")
+	defer m.CloseAll()
+	lv, err := m.Start(model.Session{ID: "s", Command: []string{"sh", "-c", "i=0; while [ $i -lt 12 ]; do printf 'N%02d\\n' $i; i=$((i+1)); sleep 0.03; done; sleep 0.2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitOutput(t, lv, "N03")
+	ch := lv.Subscribe()
+	defer lv.Unsubscribe(ch)
+	var got []byte
+	var last uint64
+	sawReplay := false
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case ev, ok := <-ch:
+			if !ok {
+				t.Fatal("subscriber lagged during modest output")
+			}
+			raw, _ := base64.StdEncoding.DecodeString(ev.Data)
+			switch ev.Type {
+			case "replay":
+				got = append([]byte(nil), raw...)
+				last = ev.Seq
+				sawReplay = true
+			case "pty":
+				if ev.Seq <= last {
+					t.Fatalf("pty seq %d overlapped replay seq %d", ev.Seq, last)
+				}
+				got = append(got, raw...)
+				last = ev.Seq
+			}
+			if strings.Contains(string(got), "N11") {
+				if !sawReplay {
+					t.Fatal("missing replay")
+				}
+				if string(got) != string(lv.Scrollback()) && !strings.Contains(string(lv.Scrollback()), string(got)) {
+					// Live scroll may have grown by the time we compare.
+					if !strings.HasPrefix(string(lv.Scrollback()), string(got)) && string(got) != string(lv.Scrollback()) {
+						t.Fatalf("reconstructed %q scroll %q", got, lv.Scrollback())
+					}
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatalf("timeout reconstructed=%q scroll=%q", got, lv.Scrollback())
+		}
+	}
+}
+
+func TestSubscribeDuringBurstDoesNotPanic(t *testing.T) {
+	m := NewManager("")
+	defer m.CloseAll()
+	lv, err := m.Start(model.Session{ID: "s", Command: []string{"sh", "-c", "i=0; while [ $i -lt 80 ]; do printf 'B%03d\\n' $i; i=$((i+1)); done; sleep 0.3"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(6 * time.Second)
+	for time.Now().Before(deadline) {
+		ch := lv.Subscribe()
+		select {
+		case ev, ok := <-ch:
+			if !ok {
+				lv.Unsubscribe(ch)
+				continue
+			}
+			if ev.Type != "replay" {
+				t.Fatalf("first event %s", ev.Type)
+			}
+		case <-time.After(time.Second):
+			lv.Unsubscribe(ch)
+			t.Fatal("subscribe produced no replay")
+		}
+		lv.Unsubscribe(ch)
+		if strings.Contains(string(lv.Scrollback()), "B079") {
+			return
+		}
+	}
+	t.Fatal("burst did not finish")
+}
+
 func TestStopEndsSession(t *testing.T) {
 	m := NewManager("")
 	lv, err := m.Start(model.Session{ID: "s", Command: []string{"sh", "-c", "sleep 30"}})

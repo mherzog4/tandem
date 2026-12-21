@@ -164,6 +164,13 @@ func (s *Server) apiPlace(w http.ResponseWriter, r *http.Request, p access.Princ
 		writeErr(w, 403, access.ErrForbidden)
 		return
 	}
+	if len(parts) == 2 && parts[1] == "presence" && r.Method == http.MethodGet {
+		writeJSON(w, 200, map[string]any{
+			"placeId": id,
+			"members": s.rosterPlace(p, id),
+		})
+		return
+	}
 	if len(parts) == 2 && parts[1] == "things" && r.Method == http.MethodGet {
 		resolved := places.FromState(st).Resolve(id)
 		var out []places.Resolved
@@ -207,6 +214,7 @@ func (s *Server) apiPlace(w http.ResponseWriter, r *http.Request, p access.Princ
 			"children": kids,
 			"things":   things,
 			"role":     access.EffectiveRole(st, p, id, ""),
+			"presence": s.rosterPlace(p, id),
 		})
 	case http.MethodPatch:
 		if !access.Can(st, p, id, "", model.TickAdmin) {
@@ -592,6 +600,14 @@ func (s *Server) apiSession(w http.ResponseWriter, r *http.Request, p access.Pri
 	}
 	if !access.Can(st, p, sess.PlaceID, "", model.TickRead) {
 		writeErr(w, 403, access.ErrForbidden)
+		return
+	}
+	if len(parts) == 2 && parts[1] == "presence" && r.Method == http.MethodGet {
+		writeJSON(w, 200, map[string]any{
+			"sessionId": id,
+			"placeId":   sess.PlaceID,
+			"members":   s.rosterSession(p, id, sess.PlaceID),
+		})
 		return
 	}
 	if lv := s.workers.Get(id); lv != nil {

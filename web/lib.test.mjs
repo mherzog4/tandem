@@ -101,6 +101,17 @@ test("sessionCaps: participant requests control; admin passes and overrides", ()
   assert.equal(none.call, false);
 });
 
+test("applySessionOutput resets on replay and ignores stale pty seq", () => {
+  let st = lib.applySessionOutput({ bytes: "old", seq: 1 }, { type: "replay", plain: "SNAP", seq: 4 });
+  assert.equal(st.bytes, "SNAP");
+  assert.equal(st.seq, 4);
+  st = lib.applySessionOutput(st, { type: "pty", plain: "DUP", seq: 4 });
+  assert.equal(st.bytes, "SNAP");
+  st = lib.applySessionOutput(st, { type: "pty", plain: "+LIVE", seq: 5 });
+  assert.equal(st.bytes, "SNAP+LIVE");
+  assert.equal(st.seq, 5);
+});
+
 test("mdToHtml escapes terminal text and renders a heading", () => {
   const html = lib.mdToHtml("# Hello\n<script>alert(1)</script>\n- item");
   assert.match(html, /<h1>Hello<\/h1>/);
