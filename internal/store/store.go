@@ -321,6 +321,7 @@ func cloneState(st model.State) model.State {
 		out.Sessions[i].Command = append([]string(nil), sess.Command...)
 	}
 	out.Terminals = append([]model.Terminal(nil), st.Terminals...)
+	out.Chat = append([]model.ChatMessage(nil), st.Chat...)
 	out.Disabled = append([]string(nil), st.Disabled...)
 	return out
 }

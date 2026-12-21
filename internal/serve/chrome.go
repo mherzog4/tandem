@@ -11,6 +11,7 @@ import (
 	"github.com/mherzog4/tandem/internal/access"
 	"github.com/mherzog4/tandem/internal/desktop"
 	"github.com/mherzog4/tandem/internal/guard"
+	"github.com/mherzog4/tandem/internal/model"
 	"github.com/mherzog4/tandem/internal/store"
 )
 
@@ -402,6 +403,9 @@ func (s *Server) guardedSubmit(h *hub, author, text string) {
 	if text == "" {
 		return
 	}
+	if h != nil && h.live != nil && s.modeOf(h.live.Meta.ID) == model.ModeChat {
+		return
+	}
 	if v := s.checkGuard(text); v.Danger {
 		h.publishHalt(chromeHalt{
 			ID: store.NewID(), Author: author, Reason: v.Reason, Kind: "submit", Text: text,
@@ -416,6 +420,9 @@ func (s *Server) guardedSubmit(h *hub, author, text string) {
 
 func (s *Server) guardedKeys(h *hub, author, data string) {
 	if data == "" {
+		return
+	}
+	if h != nil && h.live != nil && s.modeOf(h.live.Meta.ID) == model.ModeChat {
 		return
 	}
 	if submitClassKeys(data) {
@@ -442,6 +449,9 @@ func (s *Server) guardedKeys(h *hub, author, data string) {
 
 func (s *Server) guardedDesk(h *hub, author, raw string) {
 	if h.desk == nil {
+		return
+	}
+	if h.live != nil && s.modeOf(h.live.Meta.ID) == model.ModeChat {
 		return
 	}
 	h.mu.Lock()

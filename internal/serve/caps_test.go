@@ -14,19 +14,21 @@ func TestSessionCapsMatrix(t *testing.T) {
 	stake := func(c Caps) Caps { return c }
 	cases := []row{
 		{model.RoleNone, model.PolicyStakeholder, Caps{}},
-		{model.RoleViewer, model.PolicyStakeholder, stake(Caps{Read: true, Reader: true, Call: true, TerminalRead: true})},
+		{model.RoleViewer, model.PolicyStakeholder, stake(Caps{Read: true, Reader: true, Call: true, TerminalRead: true, ChatRead: true})},
 		{model.RoleParticipant, model.PolicyStakeholder, Caps{
 			Read: true, Reader: true, Call: true, Compose: true,
 			RequestControl: true, HoldControl: true, TerminalRead: true,
+			ChatRead: true, ChatPost: true,
 		}},
 		{model.RoleEditor, model.PolicyStakeholder, Caps{
 			Read: true, Reader: true, Call: true, Compose: true,
 			RequestControl: true, HoldControl: true, TerminalRead: true,
+			ChatRead: true, ChatPost: true,
 		}},
 		{model.RoleEditor, model.PolicyOpen, Caps{
 			Read: true, Reader: true, Call: true, Compose: true,
 			RequestControl: true, HoldControl: true, Submit: true, Keys: true,
-			TerminalRead: true,
+			TerminalRead: true, ChatRead: true, ChatPost: true,
 		}},
 		{model.RoleAdmin, model.PolicyStakeholder, Caps{
 			Read: true, Reader: true, Call: true, Compose: true,
@@ -34,6 +36,7 @@ func TestSessionCapsMatrix(t *testing.T) {
 			Submit: true, Keys: true,
 			TerminalRead: true, TerminalInput: true, TerminalResize: true,
 			TerminalStart: true, TerminalStop: true, MachineConfig: true,
+			ChatRead: true, ChatPost: true, ChatMode: true, ChatSend: true,
 		}},
 	}
 	for _, c := range cases {

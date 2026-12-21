@@ -101,7 +101,19 @@ func (s *Server) attachHub(live *worker.Live, placeID string) {
 			hub := s.hubs[live.Meta.ID]
 			s.mu.Unlock()
 			if hub != nil {
+				if s.modeOf(live.Meta.ID) == model.ModeChat {
+					return
+				}
 				s.guardedDesk(hub, author, event)
+			}
+		}
+		b.OnChat = func(from, author, text string) bool {
+			return s.guestPostChat(h, from, author, text)
+		}
+		prevJoin := link.OnGuestJoin
+		link.OnGuestJoin = func(name string) {
+			if prevJoin != nil {
+				prevJoin(name)
 			}
 		}
 		b.OnRTC = func(from, author, to, signal string) {
@@ -120,8 +132,15 @@ func (s *Server) attachHub(live *worker.Live, placeID string) {
 				}
 				p := h.idents[conn]
 				h.mu.Unlock()
+				if !s.guestCanReadChat(h, conn) {
+					if link := live.Link(); link != nil && conn != "" {
+						link.Drop(conn)
+					}
+					return
+				}
 				s.plugins.Hook("guest-joined", map[string]any{"name": name, "session": live.Meta.ID})
 				s.joinRelayPresence(live.Meta.ID, placeID, conn, name, p)
+				s.sendGuestChatSnapshot(live)
 			} else {
 				s.plugins.Hook("guest-left", map[string]any{"name": name, "session": live.Meta.ID})
 				b.Leave(name, conn) // a leaving controller hands control back
@@ -151,7 +170,7 @@ func (s *Server) allowGuest(h *hub, from, msgType string) bool {
 	}
 	st := s.store.Snapshot()
 	switch msgType {
-	case "op", "undo", "board-add":
+	case "op", "undo", "board-add", "chat":
 		return access.Can(st, p, h.placeID, "", model.TickCompose)
 	case "board-edit", "board-move", "board-del":
 		return access.Can(st, p, h.placeID, "", model.TickCompose)
@@ -199,6 +218,10 @@ func (s *Server) guestSubmit(live *worker.Live, author string) {
 	if h == nil {
 		return
 	}
+	// Relay guests never execute in chat mode, even if they hold control.
+	if s.modeOf(live.Meta.ID) == model.ModeChat {
+		return
+	}
 	s.guardedSubmit(h, author, live.Doc.Text())
 }
 
@@ -207,6 +230,9 @@ func (s *Server) guestKeys(live *worker.Live, author, data string) {
 	h := s.hubs[live.Meta.ID]
 	s.mu.Unlock()
 	if h == nil {
+		return
+	}
+	if s.modeOf(live.Meta.ID) == model.ModeChat {
 		return
 	}
 	s.guardedKeys(h, author, data)
@@ -225,6 +251,10 @@ func flushDoc(live *worker.Live) (string, map[string]int) {
 }
 
 func (s *Server) serveSessionWS(w http.ResponseWriter, r *http.Request) {
+	if !sameOrigin(r) {
+		http.Error(w, "forbidden origin", http.StatusForbidden)
+		return
+	}
 	id := strings.TrimPrefix(r.URL.Path, "/ws/session/")
 	p, err := s.principal(r)
 	if err != nil {
@@ -285,20 +315,25 @@ func (s *Server) serveSessionWS(w http.ResponseWriter, r *http.Request) {
 
 	s.broadcastPresence()
 
+	_, chatSeq := s.chatHistory(id)
 	helloBody := map[string]any{
 		"type": "hello", "role": role, "name": p.User.Name,
 		"policy":   policyOf(st, h.placeID),
 		"status":   h.live.Status().Status,
+		"mode":     s.modeOf(id),
 		"caps":     CapsFor(role, policyOf(st, h.placeID)),
 		"chrome":   h.chromeSnapshot(),
 		"presence": s.sessionPresencePayload(p, h),
 		"seq":      h.live.Seq(),
+		"chatSeq":  chatSeq,
 	}
 	if access.Can(st, p, h.placeID, "", model.TickAdmin) {
 		helloBody["joinUrl"] = h.live.Status().JoinURL
 	}
 	hello, _ := json.Marshal(helloBody)
 	_ = out.send(r.Context(), hello)
+	snap, _ := json.Marshal(s.chatSnapshot(id))
+	_ = out.send(r.Context(), snap)
 
 	ch := h.live.Subscribe()
 	defer h.live.Unsubscribe(ch)
@@ -400,6 +435,8 @@ func (s *Server) handleLocal(h *hub, p access.Principal, conn *websocket.Conn, d
 		Keys     string       `json:"keys"`
 		Token    string       `json:"token"`
 		To       string       `json:"to"`
+		Mode     string       `json:"mode"`
+		Body     string       `json:"body"`
 	}
 	if json.Unmarshal(data, &msg) != nil {
 		return
@@ -493,6 +530,9 @@ func (s *Server) handleLocal(h *hub, p access.Principal, conn *websocket.Conn, d
 		if !running || !caps.HoldControl || h.desk == nil {
 			return
 		}
+		if s.chatModeBlocksLocal(h, p) {
+			return
+		}
 		tab, ok := h.holdsControl(msg.Token, localConn)
 		if !ok || len(msg.Text) > maxDeskEvent {
 			return
@@ -533,8 +573,31 @@ func (s *Server) handleLocal(h *hub, p access.Principal, conn *websocket.Conn, d
 			h.live.BroadcastJSON(map[string]any{"type": "board-state", "cards": cards})
 			s.persistSessionDomain(h.placeID, cards)
 		}
+	case "chat":
+		if !caps.ChatPost {
+			return
+		}
+		text := msg.Text
+		if text == "" {
+			text = msg.Body
+		}
+		_, _ = s.postChat(h.live.Meta.ID, p, h.placeID, text)
+	case "chat-mode":
+		if !caps.ChatMode {
+			return
+		}
+		_ = s.setSessionMode(h.live.Meta.ID, msg.Mode)
+		s.notify()
+	case "chat-send":
+		if !caps.ChatSend {
+			return
+		}
+		s.promoteChat(h, msg.ID)
 	case "submit":
 		if !running {
+			return
+		}
+		if s.chatModeBlocksLocal(h, p) {
 			return
 		}
 		if tab, ok := h.holdsControl(msg.Token, localConn); ok && caps.HoldControl {
@@ -556,6 +619,9 @@ func (s *Server) handleLocal(h *hub, p access.Principal, conn *websocket.Conn, d
 			msg.Keys = msg.Text
 		}
 		if !running {
+			return
+		}
+		if s.chatModeBlocksLocal(h, p) {
 			return
 		}
 		if tab, ok := h.holdsControl(msg.Token, localConn); ok && caps.HoldControl {

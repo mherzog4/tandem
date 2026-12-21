@@ -30,14 +30,20 @@ type Caps struct {
 	TerminalStart  bool `json:"terminalStart"`
 	TerminalStop   bool `json:"terminalStop"`
 	MachineConfig  bool `json:"machineConfig"`
+	ChatRead       bool `json:"chatRead"`
+	ChatPost       bool `json:"chatPost"`
+	ChatMode       bool `json:"chatMode"`
+	ChatSend       bool `json:"chatSend"`
 }
 
 // CapsFor returns the chrome actions role may take under policy.
 //
 // Viewer: read the session, reader mode, join a call, view control and
-// guard status. Participant/Editor: compose, request and hold control.
-// Stakeholder submit stays with Admin; open policy also lets Editor run.
-// Only Admin passes, revokes, or overrides a prompt-guard halt.
+// guard status, and read chat. Participant/Editor: compose, request and
+// hold control, and post chat. Stakeholder submit stays with Admin;
+// open policy also lets Editor run in agent mode. Chat mode keeps
+// execute with Admin. Only Admin toggles chat mode, promotes a chat
+// line to the agent, passes control, or overrides a prompt-guard halt.
 func CapsFor(role, policy string) Caps {
 	if policy == "" {
 		policy = model.PolicyStakeholder
@@ -63,6 +69,10 @@ func CapsFor(role, policy string) Caps {
 		TerminalStart:  admin,
 		TerminalStop:   admin,
 		MachineConfig:  admin,
+		ChatRead:       read,
+		ChatPost:       compose,
+		ChatMode:       admin,
+		ChatSend:       admin,
 	}
 }
 

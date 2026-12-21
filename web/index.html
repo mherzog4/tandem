@@ -43,6 +43,17 @@
   .chip-control { background: #8957e5; color: #fff; }
   #cfoot #crun { background: #8957e5; border-color: #a371f7; color: #fff; font-weight: 600; margin-left: auto; }
   #cfoot #crun[hidden] { display: none; }
+  #guestchat { display: none; flex-direction: column; max-height: 38%; border-bottom: 1px solid #30363d; }
+  #guestchat.on { display: flex; }
+  #guestchatlog { flex: 1; overflow-y: auto; padding: 8px 10px; min-height: 80px; }
+  #guestchatlog:empty::after { content: "No chat yet."; color: #8b949e; }
+  #guestchat .chatline { margin: 0 0 8px; }
+  #guestchat .chatmeta { color: #8b949e; font-size: 11px; }
+  #guestchat .chatmeta b { color: #e6edf3; }
+  #guestchat .chatbody { white-space: pre-wrap; word-break: break-word; }
+  #guestchatform { display: flex; gap: 6px; padding: 6px 10px; }
+  #guestchatinput { flex: 1; background: #0d1117; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: 6px 8px; }
+  #guestmode { display: none; }
   #onboard { display: none; position: fixed; inset: 0; background: #0d1117f8; z-index: 40;
              align-items: center; justify-content: center; text-align: center; }
   #onboard .card { max-width: 460px; background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 28px 36px; }
@@ -188,6 +199,7 @@
     <span id="roster"></span>
     <span class="badge" title="You write the prompt. The engineer runs it, or passes you control to run it yourself">compose-only</span>
     <span id="turnchip" class="badge chip-yours" title="Whose turn it is right now">your turn</span>
+    <span id="guestmode" class="badge">agent</span>
     <button id="readertoggle" style="margin-left:auto" title="Read the agent's output as clean text instead of a raw terminal">📖 reader</button>
     <button id="boardtoggle">🗂 board</button>
     <button id="voicebtn" title="Join the call. Audio and video go browser to browser, encrypted, never through the relay.">📞 call</button>
@@ -211,6 +223,13 @@
       </div>
     </div>
     <div id="composer">
+      <div id="guestchat">
+        <div id="guestchatlog"></div>
+        <form id="guestchatform">
+          <input id="guestchatinput" maxlength="4096" placeholder="Message the room — this does not run the agent" autocomplete="off">
+          <button type="submit">send</button>
+        </form>
+      </div>
       <div id="chead">Prompt <small>type here — it appears live in the engineer's terminal. They review and run it; you can't execute.</small></div>
       <div id="cwrap">
         <div id="cmirror" aria-hidden="true"></div>

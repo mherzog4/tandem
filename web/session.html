@@ -17,7 +17,19 @@
   #cinput { flex: 1; background: transparent; color: #e6edf3; border: 0; padding: 10px; resize: none; outline: none; font: 14px/1.5 ui-monospace, Menlo, monospace; }
   #cfoot { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 10px; border-top: 1px solid #30363d; }
   button { background: #21262d; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: 3px 10px; cursor: pointer; }
-  button[hidden], #guardbar[hidden], #controlbar[hidden], #stage[hidden], #mutebtn[hidden] { display: none; }
+  button[hidden], #guardbar[hidden], #controlbar[hidden], #stage[hidden], #mutebtn[hidden], #chatinput[hidden], #chatsendbtn[hidden], #modetoggle[hidden], #sendagent[hidden] { display: none; }
+  #modebadge { background: #21262d; border: 1px solid #30363d; border-radius: 999px; padding: 1px 8px; }
+  #modebadge.chat { background: #1f3d2a; border-color: #238636; }
+  #chat { display: flex; flex-direction: column; min-height: 180px; max-height: 42%; border-bottom: 1px solid #30363d; }
+  #chatlog { flex: 1; overflow-y: auto; padding: 8px 10px; }
+  #chatlog:empty::after { content: "No chat yet. Talk here without running the agent."; color: #8b949e; }
+  .chatline { margin: 0 0 8px; }
+  .chatmeta { color: #8b949e; font-size: 11px; }
+  .chatmeta b { color: #e6edf3; font-weight: 600; }
+  .chatbody { white-space: pre-wrap; word-break: break-word; }
+  .chatsend { margin-left: 6px; font-size: 11px; padding: 1px 6px; }
+  #chatform { display: flex; gap: 6px; padding: 6px 10px; border-top: 1px solid #30363d; }
+  #chatinput { flex: 1; background: #0d1117; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: 6px 8px; }
   #run, #crun { background: #238636; border-color: #2ea043; color: #fff; }
   #board { display: none; position: fixed; left: 0; right: 340px; bottom: 0; height: 200px; background: #10151c; border-top: 1px solid #30363d; overflow: auto; padding: 8px; }
   #board.on { display: block; }
@@ -50,6 +62,7 @@
     #main { flex-direction: column; }
     #termwrap { min-height: 52vh; }
     #composer { width: auto; min-height: 30vh; border-left: 0; border-top: 1px solid #30363d; }
+    #chat { max-height: 28vh; }
     #board { right: 0; }
     #reader { padding: 14px 16px; }
   }
@@ -60,6 +73,8 @@
   <a href="/">← places</a>
   <span id="status">connecting…</span>
   <span id="role"></span>
+  <span id="modebadge">agent</span>
+  <button id="modetoggle" hidden>chat mode</button>
   <span id="roster"></span>
   <span id="controlchip"></span>
   <button id="readertoggle" title="Read the agent output as clean text">📖 reader</button>
@@ -89,9 +104,17 @@
     <div id="stage" hidden></div>
   </div>
   <div id="composer">
+    <div id="chat">
+      <div id="chatlog"></div>
+      <form id="chatform">
+        <input id="chatinput" maxlength="4096" placeholder="Message the room — this does not run the agent" autocomplete="off">
+        <button id="chatsendbtn" type="submit">send</button>
+      </form>
+    </div>
     <textarea id="cinput" placeholder="Compose the prompt. Participants write; Admin runs."></textarea>
     <div id="cfoot">
       <button id="run" hidden>▶ run</button>
+      <button id="sendagent" hidden>Send to Agent</button>
       <button id="crun" hidden>▶ run (control)</button>
       <button id="keys" hidden>type to terminal</button>
     </div>

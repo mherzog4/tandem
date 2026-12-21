@@ -632,7 +632,7 @@ func (s *Server) apiStartSession(w http.ResponseWriter, r *http.Request, p acces
 	now := timeNow()
 	sess := model.Session{
 		ID: store.NewID(), PlaceID: place.ID, Command: body.Command, Cwd: body.Cwd,
-		Status: "idle", Policy: place.Policy, CreatedAt: now, UpdatedAt: now,
+		Status: "idle", Policy: place.Policy, Mode: model.ModeAgent, CreatedAt: now, UpdatedAt: now,
 	}
 	live, err := s.workers.Start(sess)
 	if err != nil {
@@ -683,9 +683,25 @@ func (s *Server) apiSession(w http.ResponseWriter, r *http.Request, p access.Pri
 		})
 		return
 	}
-	if lv := s.workers.Get(id); lv != nil {
-		sess = lv.Status()
+	if len(parts) >= 2 && parts[1] == "chat" {
+		s.apiSessionChat(w, r, p, sess, parts)
+		return
 	}
+	if len(parts) == 2 && parts[1] == "mode" {
+		s.apiSessionMode(w, r, p, sess)
+		return
+	}
+	if lv := s.workers.Get(id); lv != nil {
+		live := lv.Status()
+		sess.Status = live.Status
+		sess.JoinURL = live.JoinURL
+		sess.ExitCode = live.ExitCode
+		sess.UpdatedAt = live.UpdatedAt
+		if live.Mode != "" {
+			sess.Mode = live.Mode
+		}
+	}
+	sess.Mode = model.SessionMode(sess.Mode)
 	if !access.Can(st, p, sess.PlaceID, "", model.TickAdmin) {
 		sess.JoinURL = ""
 	}

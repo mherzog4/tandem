@@ -43,6 +43,12 @@ aims for [Semantic Versioning](https://semver.org/).
 - **Persistent terminals.** Local and SSH PTYs bound to a place survive
   browser disconnects. Attach, detach, resize, reconnect catch-up, and
   presence are on `/ws/terminal/<id>`. Only Admin may execute.
+- **Chat mode.** Host sessions can switch to chat: people talk on a
+  persisted, sequenced log with reconnect catch-up. Chat never writes
+  the wrapped CLI. Only Admin toggles mode or submits/promotes a line
+  to the agent. Viewer reads; Participant and Editor post; None has
+  no access. Relay guests follow the guest-link role and cannot
+  execute.
 
 ## [0.6.0] — 2026-12-18
 
