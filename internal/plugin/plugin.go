@@ -16,14 +16,22 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 )
 
 const APIVersion = "v1"
 
+const (
+	helloTimeout = 3 * time.Second
+	callTimeout  = 5 * time.Second
+)
+
 // Manifest is plugin.json.
 type Manifest struct {
+	API         string   `json:"api,omitempty"`
 	Name        string   `json:"name"`
 	Title       string   `json:"title"`
 	Description string   `json:"description"`
@@ -53,6 +61,15 @@ type Info struct {
 	Enabled bool   `json:"enabled"`
 	Error   string `json:"error,omitempty"`
 	Builtin bool   `json:"builtin,omitempty"`
+	Origin  string `json:"origin,omitempty"`
+	Source  string `json:"source,omitempty"`
+}
+
+// PlaceAware is an optional builtin extension: panels and tools that
+// need the current place (Domain Board, for example).
+type PlaceAware interface {
+	PanelAt(id string, payload map[string]any) (string, error)
+	ToolAt(name string, args map[string]any) (any, error)
 }
 
 type instance struct {
@@ -74,6 +91,7 @@ type Builtin interface {
 // Manager owns loaded plugins.
 type Manager struct {
 	mu       sync.Mutex
+	reloadMu sync.Mutex
 	dirs     []string
 	disabled map[string]bool
 	loaded   map[string]*instance
@@ -102,11 +120,34 @@ func (m *Manager) SetDisabled(names []string) {
 }
 
 // Reload stops every plugin and loads again from disk and builtins.
+// Process hellos run without the manager lock so a hung plugin cannot
+// freeze List or /api/state.
 func (m *Manager) Reload() error {
+	m.reloadMu.Lock()
+	defer m.reloadMu.Unlock()
+	return m.reloadUnlocked()
+}
+
+func (m *Manager) reloadUnlocked() error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.stopLocked()
-	return m.loadLocked()
+	dirs := append([]string(nil), m.dirs...)
+	disabled := copyDisabled(m.disabled)
+	builtins := append([]Builtin(nil), m.builtins...)
+	m.mu.Unlock()
+	loaded, err := buildLoaded(dirs, disabled, builtins)
+	m.mu.Lock()
+	m.loaded = loaded
+	m.mu.Unlock()
+	return err
+}
+
+func copyDisabled(in map[string]bool) map[string]bool {
+	out := map[string]bool{}
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 func (m *Manager) stopLocked() {
@@ -121,18 +162,19 @@ func (m *Manager) stopLocked() {
 	m.loaded = map[string]*instance{}
 }
 
-func (m *Manager) loadLocked() error {
-	for _, b := range m.builtins {
+func buildLoaded(dirs []string, disabled map[string]bool, builtins []Builtin) (map[string]*instance, error) {
+	loaded := map[string]*instance{}
+	for _, b := range builtins {
 		man := b.Manifest()
-		info := Info{Manifest: man, Enabled: !m.disabled[man.Name], Builtin: true}
+		info := Info{Manifest: man, Enabled: !disabled[man.Name], Builtin: true}
 		inst := &instance{info: info, builtin: b}
 		if info.Enabled {
 			b.Hook("plugin-loaded", map[string]any{"name": man.Name})
 		}
-		m.loaded[man.Name] = inst
+		loaded[man.Name] = inst
 	}
 	var firstErr error
-	for _, dir := range m.dirs {
+	for _, dir := range dirs {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -144,10 +186,20 @@ func (m *Manager) loadLocked() error {
 			continue
 		}
 		for _, e := range entries {
-			if !e.IsDir() {
+			if strings.HasPrefix(e.Name(), ".") {
 				continue
 			}
 			pdir := filepath.Join(dir, e.Name())
+			if err := confinedPluginDir(dir, pdir); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			st, err := os.Stat(pdir)
+			if err != nil || !st.IsDir() {
+				continue
+			}
 			man, err := readManifest(pdir)
 			if err != nil {
 				if firstErr == nil {
@@ -155,13 +207,14 @@ func (m *Manager) loadLocked() error {
 				}
 				continue
 			}
-			if _, exists := m.loaded[man.Name]; exists {
+			infoOrigin := readOrigin(pdir)
+			if _, exists := loaded[man.Name]; exists {
 				continue // builtin or earlier dir wins
 			}
-			info := Info{Manifest: man, Dir: pdir, Enabled: !m.disabled[man.Name]}
+			info := Info{Manifest: man, Dir: pdir, Enabled: !disabled[man.Name], Origin: infoOrigin.Kind, Source: infoOrigin.Source}
 			inst := &instance{info: info}
 			if info.Enabled {
-				if err := m.startLocked(inst); err != nil {
+				if err := startInstance(inst); err != nil {
 					info.Error = err.Error()
 					info.Enabled = false
 					inst.info = info
@@ -170,13 +223,13 @@ func (m *Manager) loadLocked() error {
 					}
 				}
 			}
-			m.loaded[man.Name] = inst
+			loaded[man.Name] = inst
 		}
 	}
-	return firstErr
+	return loaded, firstErr
 }
 
-func (m *Manager) startLocked(inst *instance) error {
+func startInstance(inst *instance) error {
 	switch inst.info.Runtime {
 	case "http":
 		if inst.info.Entry == "" {
@@ -189,9 +242,15 @@ func (m *Manager) startLocked(inst *instance) error {
 		if entry == "" {
 			entry = "run"
 		}
-		path := entry
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(inst.info.Dir, entry)
+		if err := confineRel(inst.info.Dir, entry); err != nil {
+			return err
+		}
+		path := filepath.Join(inst.info.Dir, entry)
+		if real, err := filepath.EvalSymlinks(path); err == nil {
+			if err := insideDir(inst.info.Dir, real); err != nil {
+				return errors.New("plugin entry escapes the plugin folder")
+			}
+			path = real
 		}
 		proc, err := startProcess(path, inst.info.Dir)
 		if err != nil {
@@ -212,6 +271,7 @@ func (m *Manager) List() []Info {
 	for _, inst := range m.loaded {
 		out = append(out, inst.info)
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
 
@@ -238,17 +298,39 @@ func (m *Manager) Disable(name string) error {
 // Enable turns a plugin back on and starts it.
 func (m *Manager) Enable(name string) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	inst, ok := m.loaded[name]
 	if !ok {
+		m.mu.Unlock()
 		return fmt.Errorf("unknown plugin %s", name)
 	}
 	delete(m.disabled, name)
 	inst.info.Enabled = true
-	if inst.builtin != nil {
+	builtin := inst.builtin
+	snapshot := *inst
+	m.mu.Unlock()
+	if builtin != nil {
 		return nil
 	}
-	return m.startLocked(inst)
+	next := snapshot
+	next.proc = nil
+	if err := startInstance(&next); err != nil {
+		m.mu.Lock()
+		if cur := m.loaded[name]; cur != nil {
+			cur.info.Enabled = false
+			cur.info.Error = err.Error()
+		}
+		m.mu.Unlock()
+		return err
+	}
+	m.mu.Lock()
+	if cur := m.loaded[name]; cur != nil {
+		cur.proc = next.proc
+		cur.httpURL = next.httpURL
+		cur.info.Enabled = true
+		cur.info.Error = ""
+	}
+	m.mu.Unlock()
+	return nil
 }
 
 // DisabledNames returns the current disabled set.
@@ -301,9 +383,15 @@ func (m *Manager) CallTool(plugin, name string, args map[string]any) (any, error
 		return nil, fmt.Errorf("plugin %s is not loaded", plugin)
 	}
 	if inst.builtin != nil {
+		if pa, ok := inst.builtin.(PlaceAware); ok {
+			return pa.ToolAt(name, args)
+		}
 		return inst.builtin.Tool(name, args)
 	}
 	msg := map[string]any{"type": "tool", "name": name, "args": args}
+	if args != nil {
+		msg["payload"] = args
+	}
 	if inst.proc != nil {
 		return inst.proc.Call(msg)
 	}
@@ -315,6 +403,11 @@ func (m *Manager) CallTool(plugin, name string, args map[string]any) (any, error
 
 // PanelHTML returns a plugin panel body.
 func (m *Manager) PanelHTML(plugin, id string) (string, error) {
+	return m.PanelHTMLAt(plugin, id, nil)
+}
+
+// PanelHTMLAt returns a plugin panel, passing place context when present.
+func (m *Manager) PanelHTMLAt(plugin, id string, payload map[string]any) (string, error) {
 	m.mu.Lock()
 	inst := m.loaded[plugin]
 	m.mu.Unlock()
@@ -322,9 +415,15 @@ func (m *Manager) PanelHTML(plugin, id string) (string, error) {
 		return "", fmt.Errorf("plugin %s is not loaded", plugin)
 	}
 	if inst.builtin != nil {
+		if pa, ok := inst.builtin.(PlaceAware); ok {
+			return pa.PanelAt(id, payload)
+		}
 		return inst.builtin.Panel(id)
 	}
 	msg := map[string]any{"type": "panel", "id": id}
+	if payload != nil {
+		msg["payload"] = payload
+	}
 	var raw any
 	var err error
 	if inst.proc != nil {
@@ -397,14 +496,18 @@ func readManifest(dir string) (Manifest, error) {
 	if man.Runtime == "" {
 		man.Runtime = "process"
 	}
+	if err := ValidateManifest(man, dir); err != nil {
+		return Manifest{}, err
+	}
 	return man, nil
 }
 
 type processPlugin struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout *bufio.Reader
-	mu     sync.Mutex
+	cmd     *exec.Cmd
+	stdin   io.WriteCloser
+	stdoutF *os.File
+	stdout  *bufio.Reader
+	mu      sync.Mutex
 }
 
 func startProcess(path, dir string) (*processPlugin, error) {
@@ -423,8 +526,9 @@ func startProcess(path, dir string) (*processPlugin, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	p := &processPlugin{cmd: cmd, stdin: stdin, stdout: bufio.NewReader(stdout)}
-	if _, err := p.Call(map[string]any{"type": "hello", "api": APIVersion}); err != nil {
+	stdoutF, _ := stdout.(*os.File)
+	p := &processPlugin{cmd: cmd, stdin: stdin, stdoutF: stdoutF, stdout: bufio.NewReader(stdout)}
+	if _, err := p.callTimeout(map[string]any{"type": "hello", "api": APIVersion}, helloTimeout); err != nil {
 		p.Close()
 		return nil, err
 	}
@@ -432,11 +536,19 @@ func startProcess(path, dir string) (*processPlugin, error) {
 }
 
 func (p *processPlugin) Call(msg map[string]any) (any, error) {
+	return p.callTimeout(msg, callTimeout)
+}
+
+func (p *processPlugin) callTimeout(msg map[string]any, timeout time.Duration) (any, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	b, err := json.Marshal(msg)
 	if err != nil {
 		return nil, err
+	}
+	if p.stdoutF != nil {
+		_ = p.stdoutF.SetReadDeadline(time.Now().Add(timeout))
+		defer func() { _ = p.stdoutF.SetReadDeadline(time.Time{}) }()
 	}
 	if _, err := p.stdin.Write(append(b, '\n')); err != nil {
 		return nil, err
@@ -483,6 +595,7 @@ func InstallExample(dir string) error {
 		Name:        "activity-log",
 		Title:       "Activity log",
 		Description: "Records session and guest events and shows them in a panel.",
+		API:         APIVersion,
 		Version:     "1.0.0",
 		Runtime:     "process",
 		Entry:       "run",

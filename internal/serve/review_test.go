@@ -255,9 +255,28 @@ func TestActivityPanelRequiresAdmin(t *testing.T) {
 	_, hs, tok := startTest(t, "")
 	gid := globalIDFrom(t, hs, tok)
 	viewer := redeem(t, hs, tok, gid, "viewer", "Vic")
-	resp := api(t, hs, http.MethodGet, "/api/plugins/tandem.activity/panel/activity", viewer, nil)
+	resp := api(t, hs, http.MethodGet, "/api/plugins/tandem.activity/panel/activity?placeId="+gid, viewer, nil)
 	if resp.StatusCode != 403 {
-		t.Fatalf("viewer panel status %d", resp.StatusCode)
+		t.Fatalf("viewer activity panel status %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	resp = api(t, hs, http.MethodGet, "/api/plugins/tandem.activity/panel/activity?placeId="+gid, tok, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("admin activity panel status %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+}
+
+func TestActivityPanelDeniedForNone(t *testing.T) {
+	s, hs, tok := startTest(t, "")
+	gid := globalIDFrom(t, hs, tok)
+	none := redeem(t, hs, tok, gid, "viewer", "Nia")
+	decode(t, api(t, hs, http.MethodPost, "/api/grants", tok, map[string]any{
+		"placeId": gid, "subject": "user:" + userID(t, s, "Nia"), "role": "none",
+	}), &map[string]any{})
+	resp := api(t, hs, http.MethodGet, "/api/plugins/tandem.activity/panel/activity?placeId="+gid, none, nil)
+	if resp.StatusCode != 403 {
+		t.Fatalf("none panel status %d", resp.StatusCode)
 	}
 	resp.Body.Close()
 }

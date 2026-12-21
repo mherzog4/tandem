@@ -32,3 +32,26 @@ test("place presence is rendered with textContent and here is announced", () => 
   assert.match(src, /name\.textContent = m\.name/);
   assert.equal(src.includes("el.innerHTML = members"), false);
 });
+
+test("plugin titles and domain cards are written with textContent", () => {
+  assert.match(src, /title\.textContent = \(p\.title \|\| p\.name\)/);
+  assert.match(src, /line\.textContent = c\.type/);
+  assert.equal(src.includes("d.textContent = (p.title || p.name)"), false);
+});
+
+test("admin plugin install posts a path or git URL", () => {
+  assert.match(src, /\/api\/plugins\/install/);
+  assert.match(src, /raw\.indexOf\(":\/\/"\)/);
+  assert.match(src, /plugininstallbtn/);
+});
+
+test("plugin panels are requested for the current place", () => {
+  assert.match(src, /placeId=/);
+  assert.match(src, /\/api\/places\/" \+ encodeURIComponent\(placeId\) \+ "\/domain/);
+});
+
+test("plugin panel HTML is rendered in a sandboxed iframe", () => {
+  assert.match(src, /frame\.setAttribute\("sandbox", ""\)/);
+  assert.match(src, /frame\.srcdoc = out\.html/);
+  assert.equal(src.includes("wrap.innerHTML = out.html"), false);
+});

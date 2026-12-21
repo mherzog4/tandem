@@ -265,6 +265,7 @@
     view.appendChild(things);
 
     renderShare(detail);
+    renderDomainBoard(id, detail.role);
     if (!quiet) loadPluginPanel();
   }
 
@@ -325,31 +326,199 @@
     } catch {}
   }
 
+  function isAdmin() {
+    return !!(state.me && (state.me.owner || state.me.admin));
+  }
+
   function renderPlugins() {
     const el = $("plugins");
     el.innerHTML = "";
     (state.plugins || []).forEach((p) => {
       const d = document.createElement("div");
       d.className = "card";
-      d.textContent = (p.title || p.name) + (p.enabled ? "" : " (off)");
+      const title = document.createElement("div");
+      title.textContent = (p.title || p.name) + (p.enabled ? "" : " (off)");
+      d.appendChild(title);
+      if (p.error) {
+        const err = document.createElement("div");
+        err.className = "err";
+        err.textContent = p.error;
+        d.appendChild(err);
+      }
+      if (isAdmin()) {
+        const actions = document.createElement("div");
+        actions.className = "plugactions";
+        const toggle = document.createElement("button");
+        toggle.className = "ghost";
+        toggle.textContent = p.enabled ? "Disable" : "Enable";
+        toggle.onclick = async () => {
+          await api("/api/plugins/" + encodeURIComponent(p.name) + (p.enabled ? "/disable" : "/enable"), { method: "POST", body: "{}" });
+          state = await api("/api/state");
+          renderPlugins();
+          if (current) loadPluginPanel();
+        };
+        const reload = document.createElement("button");
+        reload.className = "ghost";
+        reload.textContent = "Reload";
+        reload.onclick = async () => {
+          await api("/api/plugins/" + encodeURIComponent(p.name) + "/reload", { method: "POST", body: "{}" });
+          state = await api("/api/state");
+          renderPlugins();
+          if (current) loadPluginPanel();
+        };
+        actions.append(toggle, reload);
+        if (!p.builtin) {
+          const rm = document.createElement("button");
+          rm.className = "danger";
+          rm.textContent = "Remove";
+          rm.onclick = async () => {
+            await api("/api/plugins/" + encodeURIComponent(p.name) + "/remove", { method: "POST", body: "{}" });
+            state = await api("/api/state");
+            renderPlugins();
+          };
+          actions.appendChild(rm);
+        }
+        d.appendChild(actions);
+      }
       el.appendChild(d);
     });
-    const reload = document.createElement("button");
-    reload.className = "ghost";
-    reload.textContent = "Reload plugins";
-    reload.onclick = async () => {
-      await api("/api/plugins/reload", { method: "POST", body: "{}" });
-      state = await api("/api/state");
-      renderPlugins();
+    const install = $("plugininstall");
+    if (install) install.classList.toggle("on", isAdmin());
+    if (isAdmin()) {
+      const reload = document.createElement("button");
+      reload.className = "ghost";
+      reload.textContent = "Reload plugins";
+      reload.onclick = async () => {
+        await api("/api/plugins/reload", { method: "POST", body: "{}" });
+        state = await api("/api/state");
+        renderPlugins();
+        if (current) loadPluginPanel();
+      };
+      el.appendChild(reload);
+    }
+  }
+
+  if ($("plugininstallbtn")) {
+    $("plugininstallbtn").onclick = async () => {
+      const raw = ($("pluginpath").value || "").trim();
+      $("pluginerr").textContent = "";
+      if (!raw) return;
+      const body = raw.indexOf("://") >= 0 || raw.indexOf("git@") === 0 ? { url: raw } : { path: raw };
+      try {
+        await api("/api/plugins/install", { method: "POST", body: JSON.stringify(body) });
+        $("pluginpath").value = "";
+        state = await api("/api/state");
+        renderPlugins();
+      } catch (e) { $("pluginerr").textContent = e.message; }
     };
-    el.appendChild(reload);
   }
 
   async function loadPluginPanel() {
+    const panelEl = $("pluginpanel");
+    panelEl.innerHTML = "";
+    const place = current ? "?placeId=" + encodeURIComponent(current) : "";
+    const enabled = (state.plugins || []).filter((p) => p.enabled);
+    for (const p of enabled) {
+      const panels = p.panels || [];
+      for (const panel of panels) {
+        if (p.name === "tandem.domain") continue;
+        try {
+          const out = await api("/api/plugins/" + encodeURIComponent(p.name) + "/panel/" + encodeURIComponent(panel.id) + place);
+          const wrap = document.createElement("div");
+          wrap.className = "card";
+          const frame = document.createElement("iframe");
+          frame.setAttribute("sandbox", "");
+          frame.setAttribute("referrerpolicy", "no-referrer");
+          frame.srcdoc = out.html || "";
+          frame.style.width = "100%";
+          frame.style.border = "0";
+          frame.style.minHeight = "80px";
+          wrap.appendChild(frame);
+          panelEl.appendChild(wrap);
+        } catch {}
+      }
+    }
+  }
+
+  async function renderDomainBoard(placeId, role) {
+    const view = $("placeview");
+    const box = document.createElement("div");
+    box.id = "domainboard";
+    const heading = document.createElement("h3");
+    heading.textContent = "Domain Board";
+    box.appendChild(heading);
+    view.appendChild(box);
+    let snap;
     try {
-      const panel = await api("/api/plugins/tandem.activity/panel/activity");
-      $("pluginpanel").innerHTML = panel.html || "";
-    } catch { $("pluginpanel").textContent = ""; }
+      snap = await api("/api/places/" + encodeURIComponent(placeId) + "/domain");
+    } catch (e) {
+      const err = document.createElement("p");
+      err.className = "err";
+      err.textContent = e.message;
+      box.appendChild(err);
+      return;
+    }
+    const canWrite = !!snap.canWrite || role === "admin" || role === "editor";
+    (snap.cards || []).forEach((c) => {
+      const card = document.createElement("div");
+      card.className = "card";
+      const line = document.createElement("div");
+      line.textContent = c.type + ": " + c.text + (c.state === "proposed" ? " (proposed)" : "") + (c.codeName ? " (code: " + c.codeName + ")" : "");
+      card.appendChild(line);
+      if (canWrite) {
+        const row = document.createElement("div");
+        row.className = "row";
+        if (c.state === "proposed") {
+          const ok = document.createElement("button");
+          ok.textContent = "Confirm";
+          ok.onclick = () => mutateDomain(placeId, { op: "confirm", id: c.id });
+          row.appendChild(ok);
+        }
+        const del = document.createElement("button");
+        del.className = "ghost";
+        del.textContent = "Delete";
+        del.onclick = () => mutateDomain(placeId, { op: "delete", id: c.id });
+        row.appendChild(del);
+        card.appendChild(row);
+      }
+      box.appendChild(card);
+    });
+    if (!(snap.cards || []).length) {
+      const empty = document.createElement("p");
+      empty.className = "muted";
+      empty.textContent = "No domain cards yet.";
+      box.appendChild(empty);
+    }
+    if (canWrite) {
+      const form = document.createElement("div");
+      form.className = "row";
+      const kind = document.createElement("select");
+      ["event", "command", "actor", "term"].forEach((t) => {
+        const o = document.createElement("option");
+        o.value = t;
+        o.textContent = t;
+        kind.appendChild(o);
+      });
+      const text = document.createElement("input");
+      text.placeholder = "card text";
+      text.size = 28;
+      const add = document.createElement("button");
+      add.textContent = "Add card";
+      add.onclick = () => mutateDomain(placeId, { op: "add", cardType: kind.value, text: text.value });
+      form.append(kind, text, add);
+      box.appendChild(form);
+    }
+    if (snap.markdown) {
+      const pre = document.createElement("pre");
+      pre.textContent = snap.markdown;
+      pre.style.whiteSpace = "pre-wrap";
+      box.appendChild(pre);
+    }
+  }
+
+  async function mutateDomain(placeId, body) {
+    await api("/api/places/" + encodeURIComponent(placeId) + "/domain", { method: "POST", body: JSON.stringify(body) });
+    openPlace(placeId);
   }
 
   boot();

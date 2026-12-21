@@ -1,9 +1,27 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestResolveInstallPathMakesRelativeAbsolute(t *testing.T) {
+	got, err := resolveInstallPath("relative-plugin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filepath.IsAbs(got) {
+		t.Fatalf("path %q is not absolute", got)
+	}
+	url, err := resolveInstallPath("https://github.com/example/plugin.git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if url != "https://github.com/example/plugin.git" {
+		t.Fatalf("git URL rewritten: %s", url)
+	}
+}
 
 func TestContainsSubmitKey(t *testing.T) {
 	cases := []struct {

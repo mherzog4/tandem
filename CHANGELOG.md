@@ -28,6 +28,15 @@ aims for [Semantic Versioning](https://semver.org/).
 - **Reconnect catch-up.** Host session sockets replay sequenced
   scrollback; clients reset on replay and ignore stale frames. Tests
   assert catch-up under active PTY output and the FR3 latency budget.
+- **Plugin install.** Admins install Plugin API v1 plugins from a local
+  folder or git URL, then list, enable, disable, reload, and remove
+  them with hot reload. Manifests are validated strictly; install paths
+  stay inside the host plugin directory; git URLs reject flag injection
+  and unsafe schemes.
+- **Domain Board plugin.** Built-in `tandem.domain` renders a place
+  Domain Board and writes `DOMAIN.md` in the place workspace. Viewers
+  read; Editors and Admins mutate; `None` has no access. Classic
+  `tandem claude` Domain Board and relay guest links stay unchanged.
 
 ## [0.6.0] — 2026-12-18
 

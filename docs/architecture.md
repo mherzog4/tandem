@@ -49,7 +49,9 @@ browser  ──HTTP/WS──►  tandem serve  ──PTY──►  claude / code
   overrides by writing the same kind+name, or disables the inherited
   thing. Documents stay in the place where they live.
 - The Domain Board still serializes to `DOMAIN.md` in a classic session.
-  On the host, a `domain` thing is the inherited form of that model.
+  On the host, a `domain` thing is the inherited form of that model, and
+  the `tandem.domain` plugin reads and writes `DOMAIN.md` in the place
+  workspace. Viewers read; Editors and Admins mutate.
 
 ## Roles
 
@@ -122,7 +124,9 @@ submit for an Admin to confirm.
 
 See [plugins.md](plugins.md). Built-in `tandem.activity` plus the
 folder plugin `activity-log` demonstrate hooks, tools, panels, and
-reload without restarting the server.
+reload without restarting the server. Admins install Plugin API v1
+folders from a local path or git URL. `tandem.domain` is the Domain
+Board plugin and writes `DOMAIN.md` for the open place.
 
 ## CLI
 
@@ -133,6 +137,8 @@ tandem serve stop
 tandem serve --no-relay      # local only
 tandem serve --desktop-control
 tandem serve --strict-control
+tandem plugin install <folder-or-git-url>
+tandem plugin list
 tandem claude                # classic one-shot session (unchanged)
 ```
 

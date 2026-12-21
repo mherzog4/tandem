@@ -13,6 +13,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"strings"
 	"sync/atomic"
 
 	"github.com/mherzog4/tandem/internal/board"
@@ -68,6 +69,12 @@ type Broker struct {
 	// frame. Returning false drops the message. Classic one-shot
 	// sessions leave Gate nil and keep the original allowlist only.
 	Gate func(from, msgType, author string) bool
+
+	// BoardGate, if set, is asked before a board mutation is applied.
+	// The host uses it to keep guests from deleting confirmed cards
+	// that have already been written to DOMAIN.md. Classic sessions
+	// leave it nil.
+	BoardGate func(from, msgType, author, cardID string) bool
 
 	// OnHello, if set, fires for every hello so the host server can
 	// bind a relay connection to a signed-in identity.
@@ -154,6 +161,10 @@ func (b *Broker) handle(from string, frame []byte) {
 		return
 	}
 	if b.Gate != nil && !b.Gate(from, msg.Type, msg.Author) {
+		b.Dropped.Add(1)
+		return
+	}
+	if b.BoardGate != nil && strings.HasPrefix(msg.Type, "board-") && !b.BoardGate(from, msg.Type, msg.Author, msg.ID) {
 		b.Dropped.Add(1)
 		return
 	}

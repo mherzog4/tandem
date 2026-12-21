@@ -112,6 +112,8 @@ your first session.
 tandem serve                 # http://127.0.0.1:8787
 tandem serve status
 tandem serve stop
+tandem plugin install ./my-plugin
+tandem plugin install https://github.com/example/tandem-plugin.git
 ```
 
 The first start creates `~/.tandem/data` (mode 0700) and prints an owner
@@ -123,6 +125,9 @@ Participant. The host session page includes calls, reader mode,
 pass-control, and the prompt-guard banner. Viewers can read and join a
 call; they cannot take control or override a halt. The shell and
 session page show a live presence roster for places you can read.
+Admins install plugins from a folder or git URL. Each place has a
+Domain Board that writes `DOMAIN.md` in the workspace; Viewers read
+and Editors confirm cards.
 
 Sessions can also publish the classic encrypted guest link through the
 relay, so a stakeholder joins exactly as before. The relay still sees

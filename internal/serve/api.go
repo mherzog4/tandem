@@ -71,9 +71,11 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "sessions/"):
 		s.apiSession(w, r, p, strings.TrimPrefix(path, "sessions/"))
 	case path == "plugins" && r.Method == http.MethodGet:
-		writeJSON(w, 200, s.plugins.List())
+		writeJSON(w, 200, s.publicPlugins(p))
 	case path == "plugins/reload" && r.Method == http.MethodPost:
 		s.apiPluginReload(w, r, p)
+	case path == "plugins/install" && r.Method == http.MethodPost:
+		s.apiPluginInstall(w, r, p)
 	case strings.HasPrefix(path, "plugins/"):
 		s.apiPlugin(w, r, p, strings.TrimPrefix(path, "plugins/"))
 	default:
@@ -169,6 +171,14 @@ func (s *Server) apiPlace(w http.ResponseWriter, r *http.Request, p access.Princ
 			"placeId": id,
 			"members": s.rosterPlace(p, id),
 		})
+		return
+	}
+	if len(parts) == 2 && parts[1] == "domain" {
+		s.apiPlaceDomain(w, r, p, id)
+		return
+	}
+	if len(parts) == 2 && parts[1] == "workspace" {
+		s.apiPlaceWorkspace(w, r, p, id)
 		return
 	}
 	if len(parts) == 2 && parts[1] == "things" && r.Method == http.MethodGet {
@@ -636,62 +646,6 @@ func (s *Server) apiSession(w http.ResponseWriter, r *http.Request, p access.Pri
 		return
 	}
 	writeJSON(w, 200, sess)
-}
-
-func (s *Server) apiPluginReload(w http.ResponseWriter, r *http.Request, p access.Principal) {
-	if !s.requireAdmin(w, p) {
-		return
-	}
-	if err := s.plugins.Reload(); err != nil {
-		writeErr(w, 500, err)
-		return
-	}
-	s.notify()
-	writeJSON(w, 200, s.plugins.List())
-}
-
-func (s *Server) apiPlugin(w http.ResponseWriter, r *http.Request, p access.Principal, rest string) {
-	parts := strings.Split(rest, "/")
-	name := parts[0]
-	if len(parts) == 2 && parts[1] == "disable" && r.Method == http.MethodPost {
-		if !s.requireAdmin(w, p) {
-			return
-		}
-		if err := s.plugins.Disable(name); err != nil {
-			writeErr(w, 400, err)
-			return
-		}
-		_ = s.store.Update(func(st *model.State) error {
-			st.Disabled = s.plugins.DisabledNames()
-			return nil
-		})
-		writeJSON(w, 200, s.plugins.List())
-		return
-	}
-	if len(parts) == 2 && parts[1] == "enable" && r.Method == http.MethodPost {
-		if !s.requireAdmin(w, p) {
-			return
-		}
-		if err := s.plugins.Enable(name); err != nil {
-			writeErr(w, 400, err)
-			return
-		}
-		writeJSON(w, 200, s.plugins.List())
-		return
-	}
-	if len(parts) == 3 && parts[1] == "panel" && r.Method == http.MethodGet {
-		if !s.requireAdmin(w, p) {
-			return
-		}
-		html, err := s.plugins.PanelHTML(name, parts[2])
-		if err != nil {
-			writeErr(w, 400, err)
-			return
-		}
-		writeJSON(w, 200, map[string]string{"html": html})
-		return
-	}
-	http.NotFound(w, r)
 }
 
 func (s *Server) requireAdmin(w http.ResponseWriter, p access.Principal) bool {
