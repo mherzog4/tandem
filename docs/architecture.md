@@ -150,6 +150,22 @@ rejects it. `--desktop-control` lets the holder drive the host machine
 through the Admin screen share; `--strict-control` halts every guest
 submit for an Admin to confirm.
 
+Sessions start in **agent** mode. An Admin can switch a session to
+**chat** mode. Chat lines are persisted per session with a sequence
+number, author, role, and timestamp. Chat never writes to the wrapped
+CLI PTY. In chat mode the agent runs only when an Admin submits the
+composer prompt or promotes a chat line through the signed submit
+path. Relay guests may read and, when their guest-link role allows
+compose, post chat. They cannot toggle mode or execute.
+
+| Role | Read chat | Post chat | Toggle mode | Submit / promote to agent |
+|------|-----------|-----------|-------------|---------------------------|
+| Viewer | yes | no | no | no |
+| Participant | yes | yes | no | no |
+| Editor | yes | yes | no | no in chat mode |
+| Admin | yes | yes | yes | yes |
+| None | no | no | no | no |
+
 ## Plugins
 
 See [plugins.md](plugins.md). Built-in `tandem.activity` plus the

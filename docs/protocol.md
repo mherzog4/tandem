@@ -49,6 +49,7 @@ anything else is dropped and counted (`Broker.Dropped`):
 | Type | Fields | Effect |
 |------|--------|--------|
 | `op` | `op: {author, baseRev, pos, del, ins}` | edit the Composer document (positions clamped, inserts capped at 16 KiB, document capped at 256 KiB) |
+| `chat` | `author, text` | host sessions only: persist a chat line (trimmed, ≤4 KiB). Never writes the PTY. Classic one-shot sessions drop this type |
 | `undo` | `author` | revert that author's latest surviving insert |
 | `cursor` | `author, pos` | rebroadcast caret position to all clients |
 | `highlight` | `author, x, y` | rebroadcast pointer ring (coordinates clamped to [0,1]) |
@@ -169,18 +170,40 @@ secret:
 | `rtc` | Viewer+ | call signaling, same tab-secret check as classic `rtc` |
 | `control-request` | Participant+ | ask Admin for control |
 | `control-pass` / `control-revoke` / `control-deny` | Admin | grant, cycle, take back, or deny |
-| `submit` / `keys` / `desk` | Admin, or the tab holding control | guarded when the sender is a control holder |
+| `submit` / `keys` / `desk` | Admin, or the tab holding control | guarded when the sender is a control holder; blocked for non-Admin in chat mode |
 | `guard-approve` / `guard-reject` | Admin | run or dismiss a halted guest submit |
+| `chat` | Participant+ | persist and broadcast a chat line; never writes the PTY |
+| `chat-mode` | Admin | switch `agent` ↔ `chat` |
+| `chat-send` | Admin | promote a stored chat line through the signed submit path |
 | `ping` | Viewer+ | echoed as `pong` (host-session latency probe) |
 
-The host fans `rtc`, `control`, `chrome`, `halted`, and `presence` to
-local pages and, when a relay link is attached, to classic guests.
-Classic guest frames stay on the encrypted allowlist above.
+The host fans `rtc`, `control`, `chrome`, `halted`, `presence`,
+`chat`, `chat-snapshot`, and `chat-mode` to local pages and, when a
+relay link is attached, to classic guests. Classic guest frames stay
+on the encrypted allowlist above. Host sessions add `chat` to that
+allowlist; classic one-shot sessions still drop it. Relay guests
+cannot send `chat-mode` or `chat-send`, and in chat mode their
+`submit` / `keys` / `desk` frames are ignored.
 
-Session `hello` includes `presence` (session + place rosters) and the
-current PTY `seq`. Replay and `pty` events carry `seq`. A reconnecting
-client resets on `replay` and ignores `pty` frames whose `seq` is not
-newer.
+Session `hello` includes `presence` (session + place rosters), the
+current PTY `seq`, the session `mode`, and `chatSeq`. After `hello`
+the host sends `chat-snapshot {mode, seq, messages}`. A reconnecting
+client replaces its chat log from the snapshot and ignores live
+`chat` frames whose `seq` is not newer. Replay and `pty` events carry
+`seq`. A reconnecting client resets on `replay` and ignores `pty`
+frames whose `seq` is not newer.
+
+The session socket rejects a browser `Origin` whose host does not
+match the request host, matching the terminal socket.
+
+| Role | Read chat | Post chat | Toggle mode | Submit in chat mode |
+|------|-----------|-----------|-------------|---------------------|
+| Viewer | yes | no | no | no |
+| Participant | yes | yes | no | no |
+| Editor | yes | yes | no | no |
+| Admin | yes | yes | yes | yes |
+| None | no | no | no | no |
+| Relay guest | per guest-link read | per guest-link compose | no | no |
 
 Watch socket `/ws` (Viewer+ on at least one place):
 

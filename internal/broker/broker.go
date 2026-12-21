@@ -94,6 +94,11 @@ type Broker struct {
 	// step with relay guests.
 	OnControl func(id, author string)
 
+	// OnChat, if set, accepts a guest chat line. The host server
+	// persists and broadcasts it. Returning false drops the message.
+	// Classic one-shot sessions leave it nil, so chat stays unknown.
+	OnChat func(from, author, text string) bool
+
 	ctl control
 }
 
@@ -268,6 +273,12 @@ func (b *Broker) handle(from string, frame []byte) {
 			return
 		}
 		b.OnControlDesktop(who, msg.Text)
+	case "chat":
+		// In-session talk. Never a PTY write: the host callback
+		// persists the line. Classic sessions leave OnChat nil.
+		if b.OnChat == nil || msg.Text == "" || !b.OnChat(from, msg.Author, msg.Text) {
+			b.Dropped.Add(1)
+		}
 	case "rtc":
 		// Voice signaling (SDP/ICE) between browser tabs. Guests can't
 		// reach each other, so the host forwards it. The sender proves its

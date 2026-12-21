@@ -131,7 +131,9 @@ Admins install plugins from a folder or git URL. Each place has a
 Domain Board that writes `DOMAIN.md` in the workspace; Viewers read
 and Editors confirm cards. Admins can attach an SSH machine to a
 place and start persistent local or SSH terminals; Viewers can watch
-a terminal and cannot type into it.
+a terminal and cannot type into it. An Admin can switch a session to
+chat mode: people talk on a persisted chat log, and the wrapped agent
+runs only when an Admin submits.
 
 Sessions can also publish the classic encrypted guest link through the
 relay, so a stakeholder joins exactly as before. The relay still sees

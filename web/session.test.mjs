@@ -16,6 +16,22 @@ test("session page ships reader, call, control, and guard chrome", () => {
   }
 });
 
+test("session page ships chat mode chrome", () => {
+  for (const id of ["modebadge", "modetoggle", "chatlog", "chatinput", "chatsendbtn", "sendagent"]) {
+    assert.match(html, new RegExp(`id="${id}"`));
+  }
+  assert.match(src, /caps\.chatPost/);
+  assert.match(src, /caps\.chatMode/);
+  assert.match(src, /caps\.chatSend/);
+  assert.match(src, /TandemLib\.renderChatLine/);
+  assert.match(src, /TandemLib\.applyChatEvent/);
+  assert.match(src, /type: "chat"/);
+  assert.match(src, /type: "chat-mode"/);
+  assert.match(src, /type: "chat-send"/);
+  assert.equal(src.includes("chatLog.innerHTML = chatState.messages.map"), true);
+  assert.equal(src.includes("chatbody\").textContent"), false);
+});
+
 test("session chrome is gated by sessionCaps", () => {
   assert.match(src, /TandemLib\.sessionCaps/);
   assert.match(src, /caps\.reader/);

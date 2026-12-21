@@ -142,11 +142,11 @@
       }
       iHaveControl = !!ctrl.id && ctrl.id === (await ctlId);
       ctlHolder = iHaveControl ? "" : (ctrl.author || "");
-      crun.hidden = !iHaveControl;
+      crun.hidden = !iHaveControl || guestMode === "chat";
       // Full remote control: the terminal takes this tab's keyboard and
       // mouse while it holds control (xterm turns clicks and scrolls into
       // the mouse reports the agent's TUI asked for).
-      term.options.disableStdin = !iHaveControl;
+      term.options.disableStdin = !iHaveControl || guestMode === "chat";
       document.getElementById("termwrap").classList.toggle("driving", iHaveControl);
       if (iHaveControl) term.focus();
       deskTab = ctrl.desktop || "";
@@ -451,7 +451,7 @@
     // so a promise chain keeps keystrokes from overtaking each other).
     let keyBuf = "", keyTimer = null, keyChain = Promise.resolve();
     function sendKeys(d) {
-      if (!iHaveControl) return;
+      if (!iHaveControl || guestMode === "chat") return;
       keyBuf += d;
       if (keyTimer) return;
       keyTimer = setTimeout(() => {
@@ -468,7 +468,7 @@
     function runPrompt() {
       // Wait for our own edits to be acked so the host submits exactly
       // what this tab shows.
-      if (!iHaveControl || comp.chars.length === 0 || inflight || sendQueue.length) return;
+      if (!iHaveControl || guestMode === "chat" || comp.chars.length === 0 || inflight || sendQueue.length) return;
       sendCtrl({ type: "submit", author: name, token: ctlSecret });
     }
     function flashRan() {
@@ -662,6 +662,38 @@
 
     async function sendCtrl(obj) {
       if (ws.readyState === WebSocket.OPEN) ws.send(await sealFrame(key, FRAME_CTRL, obj));
+    }
+
+    let guestChat = { messages: [], seq: 0, mode: "agent" };
+    let guestMode = "agent";
+    const guestChatEl = document.getElementById("guestchat");
+    const guestChatLog = document.getElementById("guestchatlog");
+    const guestChatForm = document.getElementById("guestchatform");
+    const guestChatInput = document.getElementById("guestchatinput");
+    const guestModeEl = document.getElementById("guestmode");
+    function applyGuestChat(ctrl) {
+      guestChat = TandemLib.applyChatEvent(guestChat, ctrl);
+      guestMode = guestChat.mode || guestMode;
+      if (guestChatEl) guestChatEl.classList.add("on");
+      if (guestModeEl) {
+        guestModeEl.style.display = "inline";
+        guestModeEl.textContent = guestMode === "chat" ? "chat" : "agent";
+      }
+      if (guestChatLog) {
+        guestChatLog.innerHTML = guestChat.messages.map((m) => TandemLib.renderChatLine(m)).join("");
+        guestChatLog.scrollTop = guestChatLog.scrollHeight;
+      }
+      const run = document.getElementById("crun");
+      if (run && guestMode === "chat") run.hidden = true;
+    }
+    if (guestChatForm) {
+      guestChatForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const text = (guestChatInput && guestChatInput.value) || "";
+        if (!text.trim()) return;
+        sendCtrl({ type: "chat", author: name, text });
+        guestChatInput.value = "";
+      });
     }
 
     function applyOp(op) {
@@ -1096,6 +1128,8 @@
         comp.board = ctrl.cards || [];
         renderBoard(comp.board);
         if (boardEl.hidden && comp.board.length) boardEl.hidden = false;
+      } else if (ctrl.type === "chat-snapshot" || ctrl.type === "chat" || ctrl.type === "chat-mode") {
+        applyGuestChat(ctrl);
       } else if (ctrl.type === "cursor" && ctrl.author) {
         comp.cursors[ctrl.author] = ctrl.pos;
         renderMirror();

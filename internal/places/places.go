@@ -221,9 +221,34 @@ func DeletePlace(st *model.State, id string) error {
 	st.Places = filterPlaces(st.Places, id)
 	st.Things = filterThingsPlace(st.Things, id)
 	st.Grants = filterGrantsPlace(st.Grants, id)
+	gone := sessionIDsForPlace(st.Sessions, id)
 	st.Sessions = filterSessionsPlace(st.Sessions, id)
 	st.Terminals = filterTerminalsPlace(st.Terminals, id)
+	st.Chat = filterChatSessions(st.Chat, gone)
 	return nil
+}
+
+func sessionIDsForPlace(in []model.Session, placeID string) map[string]bool {
+	out := map[string]bool{}
+	for _, s := range in {
+		if s.PlaceID == placeID {
+			out[s.ID] = true
+		}
+	}
+	return out
+}
+
+func filterChatSessions(in []model.ChatMessage, gone map[string]bool) []model.ChatMessage {
+	if len(gone) == 0 {
+		return in
+	}
+	out := make([]model.ChatMessage, 0, len(in))
+	for _, m := range in {
+		if !gone[m.SessionID] {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // PutThing creates or updates a thing in a place.

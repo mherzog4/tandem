@@ -8,8 +8,15 @@
   const roleEl = document.getElementById("role");
   const input = document.getElementById("cinput");
   const runBtn = document.getElementById("run");
+  const sendAgentBtn = document.getElementById("sendagent");
   const crunBtn = document.getElementById("crun");
   const keysBtn = document.getElementById("keys");
+  const modeBadge = document.getElementById("modebadge");
+  const modeToggle = document.getElementById("modetoggle");
+  const chatLog = document.getElementById("chatlog");
+  const chatForm = document.getElementById("chatform");
+  const chatInput = document.getElementById("chatinput");
+  const chatSendBtn = document.getElementById("chatsendbtn");
   const boardEl = document.getElementById("board");
   const readerEl = document.getElementById("reader");
   const readerMd = readerEl.querySelector(".md");
@@ -41,6 +48,8 @@
   let deskTab = "";
   let lastSeq = 0;
   let roster = [];
+  let mode = "agent";
+  let chatState = { messages: [], seq: 0, mode: "agent" };
   const rosterEl = document.getElementById("roster");
 
   const hex = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -55,9 +64,19 @@
 
   function applyCaps() {
     caps = TandemLib.sessionCaps(role, policy);
-    runBtn.hidden = !caps.submit;
-    keysBtn.hidden = !caps.keys;
+    const chatBlocks = mode === "chat";
+    runBtn.hidden = !caps.submit || (chatBlocks && !caps.chatSend);
+    sendAgentBtn.hidden = !caps.chatSend;
+    keysBtn.hidden = !caps.keys || (chatBlocks && !caps.chatSend);
     input.disabled = !caps.compose;
+    modeBadge.textContent = mode === "chat" ? "chat" : "agent";
+    modeBadge.classList.toggle("chat", mode === "chat");
+    modeToggle.hidden = !caps.chatMode;
+    modeToggle.textContent = mode === "chat" ? "agent mode" : "chat mode";
+    chatInput.hidden = !caps.chatPost;
+    chatSendBtn.hidden = !caps.chatPost;
+    chatInput.disabled = !caps.chatPost;
+    crunBtn.hidden = !iHaveControl || chatBlocks;
     readerBtn.hidden = !caps.reader;
     document.getElementById("voicebtn").hidden = !caps.call;
     document.getElementById("cambtn").hidden = !caps.call;
@@ -71,7 +90,22 @@
     guardApprove.hidden = !caps.guardOverride;
     guardReject.hidden = !caps.guardOverride;
     controlBar.hidden = !caps.read;
-    term.options.disableStdin = !(caps.keys || iHaveControl);
+    term.options.disableStdin = chatBlocks ? !caps.chatSend : !(caps.keys || iHaveControl);
+  }
+
+  function renderChat() {
+    chatLog.innerHTML = chatState.messages.map((m) => TandemLib.renderChatLine(m, { canSend: caps.chatSend })).join("");
+    chatLog.querySelectorAll(".chatsend").forEach((btn) => {
+      btn.onclick = () => send({ type: "chat-send", id: btn.dataset.id });
+    });
+    chatLog.scrollTop = chatLog.scrollHeight;
+  }
+
+  function applyChat(msg) {
+    chatState = TandemLib.applyChatEvent(chatState, msg);
+    mode = chatState.mode || mode;
+    renderChat();
+    applyCaps();
   }
 
   function renderChrome() {
@@ -148,6 +182,10 @@
         if (msg.joinUrl) document.getElementById("join").textContent = "guest link ready";
         if (msg.chrome) chrome = Object.assign(chrome, msg.chrome);
         if (msg.presence && msg.presence.session) renderRoster(msg.presence.session);
+        if (msg.mode === "chat" || msg.mode === "agent") {
+          mode = msg.mode;
+          chatState.mode = msg.mode;
+        }
         applyCaps();
         renderChrome();
         announce();
@@ -155,6 +193,10 @@
         return;
       }
       if (msg.type === "pong") return;
+      if (msg.type === "chat-snapshot" || msg.type === "chat" || msg.type === "chat-mode") {
+        applyChat(msg);
+        return;
+      }
       if (msg.type === "replay" || msg.type === "pty") {
         const seq = Number(msg.seq) || 0;
         if (msg.type === "pty" && seq && lastSeq && seq <= lastSeq) return;
@@ -198,7 +240,7 @@
       chrome.author = c.author || "";
       iHaveControl = !!c.id && canProve && c.id === (await ctlId);
       deskTab = c.desktop || "";
-      crunBtn.hidden = !iHaveControl;
+      crunBtn.hidden = !iHaveControl || mode === "chat";
       document.getElementById("termwrap").classList.toggle("driving", iHaveControl);
       if (iHaveControl) term.focus();
       refreshDesk();
@@ -214,6 +256,7 @@
     }
     if (c.type === "submitted") statusEl.textContent = "ran";
     if (c.type === "presence") renderRoster(c.roster || []);
+    if (c.type === "chat-snapshot" || c.type === "chat" || c.type === "chat-mode") applyChat(c);
   }
 
   function send(obj) {
@@ -230,7 +273,20 @@
   });
 
   runBtn.onclick = () => send({ type: "submit" });
+  sendAgentBtn.onclick = () => send({ type: "submit" });
   crunBtn.onclick = () => send({ type: "submit", token: ctlSecret, author: name });
+  modeToggle.onclick = () => {
+    if (!caps.chatMode) return;
+    send({ type: "chat-mode", mode: mode === "chat" ? "agent" : "chat" });
+  };
+  chatForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!caps.chatPost) return;
+    const text = chatInput.value;
+    if (!text.trim()) return;
+    send({ type: "chat", text });
+    chatInput.value = "";
+  });
   keysBtn.onclick = () => {
     const keys = prompt("Keys to send to the terminal (Admin only)");
     if (keys != null) send({ type: "keys", keys });
@@ -251,6 +307,7 @@
   guardReject.onclick = () => send({ type: "guard-reject", id: chrome.halt && chrome.halt.id });
 
   term.onData((data) => {
+    if (mode === "chat" && !caps.chatSend) return;
     if (caps.keys) send({ type: "keys", keys: data });
     else if (iHaveControl) send({ type: "keys", keys: data, token: ctlSecret, author: name });
   });

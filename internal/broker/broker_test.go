@@ -590,3 +590,36 @@ func TestSyncControlGrantsRegisteredTabOnly(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 }
+
+func TestChatDroppedWithoutHostHandler(t *testing.T) {
+	guest, cipher, b := setup(t)
+	readCtrl(t, guest, cipher, "composer-snapshot")
+	send(t, guest, cipher, `{"type":"chat","author":"m","text":"hello"}`)
+	time.Sleep(150 * time.Millisecond)
+	if b.Dropped.Load() == 0 {
+		t.Fatal("classic session accepted chat")
+	}
+}
+
+func TestChatHandlerNeverTouchesComposer(t *testing.T) {
+	got := make(chan string, 1)
+	guest, cipher, b := setup(t, func(b *Broker) {
+		b.OnChat = func(from, author, text string) bool {
+			got <- text
+			return true
+		}
+	})
+	readCtrl(t, guest, cipher, "composer-snapshot")
+	send(t, guest, cipher, `{"type":"chat","author":"m","text":"room only"}`)
+	select {
+	case text := <-got:
+		if text != "room only" {
+			t.Fatalf("chat text %q", text)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("chat handler never fired")
+	}
+	if b.Doc.Text() != "" {
+		t.Fatalf("chat reached the composer: %q", b.Doc.Text())
+	}
+}

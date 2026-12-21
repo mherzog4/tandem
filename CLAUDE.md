@@ -6,8 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 The classic pairing path (`prd.md`, FR1–FR24) still ships. The product is
 also a persistent Roam-style host: `tandem serve`, places, things, RBAC,
-multi-session workers, and plugins. See `docs/architecture.md` and
-`docs/roadmap.md`.
+multi-session workers, plugins, and session chat mode. See
+`docs/architecture.md` and `docs/roadmap.md`.
 
 ## Stack and layout
 

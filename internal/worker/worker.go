@@ -323,6 +323,14 @@ func (lv *Live) Status() model.Session {
 	return lv.Meta
 }
 
+// SetMode records the session mode on the live metadata.
+func (lv *Live) SetMode(mode string) {
+	lv.mu.Lock()
+	lv.Meta.Mode = model.SessionMode(mode)
+	lv.Meta.UpdatedAt = time.Now().UTC()
+	lv.mu.Unlock()
+}
+
 // Close kills the PTY and the relay link.
 func (lv *Live) Close() {
 	lv.mu.Lock()

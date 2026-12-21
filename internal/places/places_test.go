@@ -87,6 +87,21 @@ func TestCreateAndDeletePlace(t *testing.T) {
 	}
 }
 
+func TestDeletePlaceDropsSessionChat(t *testing.T) {
+	st := fixture()
+	st.Sessions = []model.Session{{ID: "sess1", PlaceID: "s"}}
+	st.Chat = []model.ChatMessage{
+		{ID: "c1", SessionID: "sess1", Body: "hello"},
+		{ID: "c2", SessionID: "other", Body: "keep"},
+	}
+	if err := DeletePlace(&st, "s"); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Chat) != 1 || st.Chat[0].ID != "c2" {
+		t.Fatalf("chat after delete = %+v", st.Chat)
+	}
+}
+
 func TestPutThingOverride(t *testing.T) {
 	st := fixture()
 	th, err := PutThing(&st, "s", model.ThingInstructions, "style", "session style", false, "t2")

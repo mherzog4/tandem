@@ -58,6 +58,14 @@ const (
 	PolicyOpen        = "open"
 )
 
+// Session modes. Agent is the default wrap-and-run path. Chat lets
+// people talk in the session; the wrapped CLI runs only when an Admin
+// explicitly submits.
+const (
+	ModeAgent = "agent"
+	ModeChat  = "chat"
+)
+
 // GuestSubject is the grant subject used for anonymous guest-link
 // visitors who have not signed in.
 const GuestSubject = "guest"
@@ -138,9 +146,22 @@ type Session struct {
 	Status    string    `json:"status"` // idle, running, exited
 	JoinURL   string    `json:"joinUrl,omitempty"`
 	Policy    string    `json:"policy,omitempty"`
+	Mode      string    `json:"mode,omitempty"` // agent (default) or chat
 	ExitCode  int       `json:"exitCode,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// ChatMessage is one persisted in-session chat line. Seq is strictly
+// increasing per session so a reconnecting client can catch up.
+type ChatMessage struct {
+	ID        string    `json:"id"`
+	SessionID string    `json:"sessionId"`
+	Seq       uint64    `json:"seq"`
+	Author    string    `json:"author"`
+	Role      string    `json:"role"`
+	Body      string    `json:"body"`
+	CreatedAt time.Time `json:"createdAt"`
 }
 
 // Terminal is the durable record of a persistent place terminal. The
@@ -161,17 +182,31 @@ type Terminal struct {
 
 // State is the whole durable snapshot written to disk.
 type State struct {
-	Version   int        `json:"version"`
-	OwnerID   string     `json:"ownerId"`
-	Places    []Place    `json:"places"`
-	Things    []Thing    `json:"things"`
-	Users     []User     `json:"users"`
-	Groups    []Group    `json:"groups"`
-	Invites   []Invite   `json:"invites"`
-	Grants    []Grant    `json:"grants"`
-	Sessions  []Session  `json:"sessions"`
-	Terminals []Terminal `json:"terminals,omitempty"`
-	Disabled  []string   `json:"disabledPlugins,omitempty"`
+	Version   int           `json:"version"`
+	OwnerID   string        `json:"ownerId"`
+	Places    []Place       `json:"places"`
+	Things    []Thing       `json:"things"`
+	Users     []User        `json:"users"`
+	Groups    []Group       `json:"groups"`
+	Invites   []Invite      `json:"invites"`
+	Grants    []Grant       `json:"grants"`
+	Sessions  []Session     `json:"sessions"`
+	Terminals []Terminal    `json:"terminals,omitempty"`
+	Chat      []ChatMessage `json:"chat,omitempty"`
+	Disabled  []string      `json:"disabledPlugins,omitempty"`
+}
+
+// SessionMode returns mode, defaulting empty values to agent.
+func SessionMode(mode string) string {
+	if mode == ModeChat {
+		return ModeChat
+	}
+	return ModeAgent
+}
+
+// ValidSessionMode reports whether mode is agent or chat.
+func ValidSessionMode(mode string) bool {
+	return mode == ModeAgent || mode == ModeChat
 }
 
 const StateVersion = 1

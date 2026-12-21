@@ -489,8 +489,16 @@ func (s *Server) publicState(p access.Principal) map[string]any {
 	for _, sess := range st.Sessions {
 		if access.Can(st, p, sess.PlaceID, "", model.TickRead) {
 			if lv := s.workers.Get(sess.ID); lv != nil {
-				sess = lv.Status()
+				live := lv.Status()
+				sess.Status = live.Status
+				sess.JoinURL = live.JoinURL
+				sess.ExitCode = live.ExitCode
+				sess.UpdatedAt = live.UpdatedAt
+				if live.Mode != "" {
+					sess.Mode = live.Mode
+				}
 			}
+			sess.Mode = model.SessionMode(sess.Mode)
 			if !access.Can(st, p, sess.PlaceID, "", model.TickAdmin) {
 				sess.JoinURL = ""
 			}

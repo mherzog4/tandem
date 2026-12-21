@@ -93,7 +93,79 @@
     terminalStart: admin,
     terminalStop: admin,
     machineConfig: admin,
+    chatRead: read,
+    chatPost: compose,
+    chatMode: admin,
+    chatSend: admin,
     };
+  }
+
+  function escapeHtml(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  // applyChatEvent reconstructs the in-session chat log from snapshot
+  // and live chat frames. Snapshot replaces; a live line whose seq is
+  // not newer is ignored so reconnect catch-up cannot duplicate.
+  function applyChatEvent(state, msg) {
+    const next = {
+      messages: state && Array.isArray(state.messages) ? state.messages.slice() : [],
+      seq: state && state.seq ? state.seq : 0,
+      mode: state && state.mode ? state.mode : "agent",
+    };
+    if (!msg) return next;
+    if (msg.type === "chat-mode" && (msg.mode === "chat" || msg.mode === "agent")) {
+      next.mode = msg.mode;
+      return next;
+    }
+    if (msg.type === "chat-snapshot") {
+      next.messages = Array.isArray(msg.messages) ? msg.messages.slice() : [];
+      next.seq = Number(msg.seq) || 0;
+      if (msg.mode === "chat" || msg.mode === "agent") next.mode = msg.mode;
+      return next;
+    }
+    if (msg.type !== "chat") return next;
+    const line = msg.message || msg;
+    const seq = Number(line.seq || msg.seq) || 0;
+    if (seq && next.seq && seq <= next.seq) return next;
+    if (line && (line.body || line.text)) {
+      next.messages.push({
+        id: line.id || "",
+        seq,
+        author: line.author || "guest",
+        role: line.role || "",
+        body: line.body || line.text || "",
+        createdAt: line.createdAt || "",
+      });
+    }
+    if (seq) next.seq = seq;
+    return next;
+  }
+
+  // renderChatLine returns escaped HTML for one chat message. Untrusted
+  // author, role, and body cannot inject markup.
+  function renderChatLine(msg, opts) {
+    opts = opts || {};
+    const author = escapeHtml(msg && msg.author ? msg.author : "guest");
+    const role = escapeHtml(msg && msg.role ? msg.role : "");
+    const body = escapeHtml(msg && msg.body ? msg.body : "");
+    const when = escapeHtml(formatChatTime(msg && msg.createdAt));
+    const send = opts.canSend && msg && msg.id
+      ? `<button type="button" class="chatsend" data-id="${escapeHtml(msg.id)}">Send to Agent</button>`
+      : "";
+    return `<div class="chatline" data-seq="${Number(msg && msg.seq) || 0}"><div class="chatmeta"><b>${author}</b>${role ? " · " + role : ""}${when ? " · " + when : ""}${send}</div><div class="chatbody">${body}</div></div>`;
+  }
+
+  function formatChatTime(v) {
+    if (!v) return "";
+    const d = new Date(v);
+    if (Number.isNaN(d.getTime())) return "";
+    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   }
 
   function mdEscape(s) {
@@ -144,7 +216,7 @@
     return next;
   }
 
-  const lib = { FRAME_PTY, FRAME_CTRL, FRAME_REPLAY, b64urlDecode, importKey, sealFrame, openFrame, rebase, diffOp, sessionCaps, mdToHtml, applySessionOutput };
+  const lib = { FRAME_PTY, FRAME_CTRL, FRAME_REPLAY, b64urlDecode, importKey, sealFrame, openFrame, rebase, diffOp, sessionCaps, mdToHtml, applySessionOutput, escapeHtml, applyChatEvent, renderChatLine };
   root.TandemLib = lib;
   if (typeof module !== "undefined" && module.exports) module.exports = lib;
 })(typeof globalThis !== "undefined" ? globalThis : this);

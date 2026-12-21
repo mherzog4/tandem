@@ -85,6 +85,10 @@ test("sessionCaps: viewer reads, calls, and cannot take control", () => {
   assert.equal(c.terminalRead, true);
   assert.equal(c.terminalInput, false);
   assert.equal(c.machineConfig, false);
+  assert.equal(c.chatRead, true);
+  assert.equal(c.chatPost, false);
+  assert.equal(c.chatMode, false);
+  assert.equal(c.chatSend, false);
 });
 
 test("sessionCaps: participant requests control; admin passes and overrides", () => {
@@ -93,12 +97,17 @@ test("sessionCaps: participant requests control; admin passes and overrides", ()
   assert.equal(p.holdControl, true);
   assert.equal(p.passControl, false);
   assert.equal(p.submit, false);
+  assert.equal(p.chatPost, true);
+  assert.equal(p.chatMode, false);
+  assert.equal(p.chatSend, false);
   const a = lib.sessionCaps("admin", "stakeholder");
   assert.equal(a.passControl, true);
   assert.equal(a.guardOverride, true);
   assert.equal(a.submit, true);
   assert.equal(a.terminalInput, true);
   assert.equal(a.machineConfig, true);
+  assert.equal(a.chatMode, true);
+  assert.equal(a.chatSend, true);
   const eStake = lib.sessionCaps("editor", "stakeholder");
   assert.equal(eStake.terminalRead, true);
   assert.equal(eStake.terminalStart, false);
@@ -118,6 +127,33 @@ test("applySessionOutput resets on replay and ignores stale pty seq", () => {
   st = lib.applySessionOutput(st, { type: "pty", plain: "+LIVE", seq: 5 });
   assert.equal(st.bytes, "SNAP+LIVE");
   assert.equal(st.seq, 5);
+});
+
+test("chat rendering escapes author, role, and body", () => {
+  const html = lib.renderChatLine({
+    id: "m1", seq: 1, author: "<img src=x onerror=alert(1)>",
+    role: "participant", body: "<script>alert(1)</script>",
+  }, { canSend: true });
+  assert.equal(html.includes("<script>"), false);
+  assert.equal(html.includes("<img"), false);
+  assert.match(html, /&lt;script&gt;/);
+  assert.match(html, /Send to Agent/);
+  assert.match(html, /data-id="m1"/);
+});
+
+test("applyChatEvent resets on snapshot and ignores stale seq", () => {
+  let st = lib.applyChatEvent({ messages: [{ seq: 1, body: "old" }], seq: 1, mode: "agent" }, {
+    type: "chat-snapshot", seq: 2, mode: "chat",
+    messages: [{ id: "a", seq: 2, author: "Pat", role: "participant", body: "hi" }],
+  });
+  assert.equal(st.mode, "chat");
+  assert.equal(st.seq, 2);
+  assert.equal(st.messages.length, 1);
+  st = lib.applyChatEvent(st, { type: "chat", seq: 2, message: { seq: 2, body: "dup" } });
+  assert.equal(st.messages.length, 1);
+  st = lib.applyChatEvent(st, { type: "chat", seq: 3, message: { id: "b", seq: 3, author: "Ed", body: "yo" } });
+  assert.equal(st.messages.length, 2);
+  assert.equal(st.seq, 3);
 });
 
 test("mdToHtml escapes terminal text and renders a heading", () => {
